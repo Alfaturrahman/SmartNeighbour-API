@@ -21,5 +21,6 @@ urlpatterns = [
     path('auth/me/', views.current_user, name='current-user'),
     path('auth/verify/', views.verify_token, name='verify-token'),
     path('auth/test/', plain_views.verify_token_plain, name='test-plain'),
+    path('imports/<str:kind>/', views.import_master_data, name='import-master-data'),
     path('', include(router.urls)),
 ]

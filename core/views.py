@@ -1,16 +1,85 @@
 from rest_framework import viewsets, status, serializers
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated, SAFE_METHODS
 from rest_framework_simplejwt.tokens import RefreshToken
 from django.utils import timezone
 from django.db import models as db_models
+from django.db import transaction
 from .models import User, RW, RT, Resident, Feedback, Announcement, SecuritySchedule, SecurityPersonnel
 from .serializers import (
     UserSerializer, RWSerializer, RTSerializer, LoginSerializer, ResidentSerializer,
     FeedbackSerializer, FeedbackReplySerializer,
     AnnouncementSerializer, SecurityScheduleSerializer, SecurityPersonnelSerializer, RTCreateSerializer, ResidentCreateSerializer
 )
+
+
+class IsRTOrRWForWrite(BasePermission):
+    """Keep security data read-only for residents."""
+
+    def has_permission(self, request, view):
+        return request.method in SAFE_METHODS or request.user.role in {'rt', 'rw'}
+
+
+def get_internal_rw(user):
+    """Resolve the retained RW owner for RT-only operation."""
+    try:
+        if user.role == 'rw':
+            return user.rw_profile
+        if user.role == 'rt':
+            return user.rt_profile.rw
+    except AttributeError:
+        pass
+    raise serializers.ValidationError('Akun RT belum terhubung ke data wilayah internal.')
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def import_master_data(request, kind):
+    if request.user.role != 'rt':
+        return Response({'error': 'Hanya RT yang dapat mengimpor data.'}, status=status.HTTP_403_FORBIDDEN)
+    if kind not in ('residents', 'security-personnel'):
+        return Response({'error': 'Jenis data tidak didukung.'}, status=status.HTTP_404_NOT_FOUND)
+    rows = request.data.get('rows') if isinstance(request.data, dict) else None
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 500 or any(not isinstance(row, dict) for row in rows):
+        return Response({'error': 'Kirim 1 sampai 500 baris data.'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        rt = request.user.rt_profile
+    except RT.DoesNotExist:
+        return Response({'error': 'Akun RT belum memiliki wilayah.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    result = {'created': 0, 'skipped': 0, 'errors': []}
+    with transaction.atomic():
+        for number, row in enumerate(rows, start=2):
+            allowed = (('name', 'email', 'phone', 'address', 'status', 'ktp', 'kk', 'jumlah_keluarga', 'kepala_keluarga')
+                       if kind == 'residents' else ('name', 'phone', 'email', 'address', 'area', 'status', 'notes'))
+            payload = {key: row[key] for key in allowed if key in row and row[key] not in (None, '')}
+            if kind == 'residents':
+                invalid_identifiers = [field for field in ('ktp', 'kk') if field in payload and (not isinstance(payload[field], str) or len(payload[field]) != 16 or not payload[field].isdigit())]
+                if invalid_identifiers:
+                    result['errors'].append({'row': number, 'detail': {field: ['Harus terdiri dari 16 digit.'] for field in invalid_identifiers}})
+                    continue
+                email = str(payload.get('email', '')).strip()
+                if email and (Resident.objects.filter(email__iexact=email).exists() or User.objects.filter(email__iexact=email).exists()):
+                    result['skipped'] += 1
+                    continue
+                serializer = ResidentSerializer(data={**payload, 'rt': rt.pk})
+            else:
+                name = str(payload.get('name', '')).strip()
+                phone = str(payload.get('phone', '')).strip()
+                if name and phone and SecurityPersonnel.objects.filter(rw=rt.rw, name__iexact=name, phone=phone).exists():
+                    result['skipped'] += 1
+                    continue
+                serializer = SecurityPersonnelSerializer(data=payload)
+            if not serializer.is_valid():
+                result['errors'].append({'row': number, 'detail': serializer.errors})
+                continue
+            if kind == 'residents':
+                serializer.save(rt=rt)
+            else:
+                serializer.save(rw=rt.rw)
+            result['created'] += 1
+    return Response(result)
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
@@ -798,6 +867,15 @@ class AnnouncementViewSet(viewsets.ModelViewSet):
         return queryset.order_by('-created_at')
     
     @action(detail=False, methods=['get'])
+    def latest(self, request):
+        try:
+            limit = max(1, min(int(request.query_params.get('limit', 5)), 20))
+        except ValueError:
+            return Response({'error': 'Limit harus berupa angka.'}, status=status.HTTP_400_BAD_REQUEST)
+        announcements = self.get_queryset()[:limit]
+        return Response({'results': self.get_serializer(announcements, many=True).data})
+
+    @action(detail=False, methods=['get'])
     def stats(self, request):
         # Statistik pengumuman: total dan breakdown by priority (high/medium/low)
         total = Announcement.objects.count()
@@ -816,21 +894,13 @@ class SecurityScheduleViewSet(viewsets.ModelViewSet):
     # API jadwal jaga keamanan, support 3 tipe: harian, mingguan, bulanan
     queryset = SecuritySchedule.objects.all()
     serializer_class = SecurityScheduleSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsRTOrRWForWrite]
     
     def perform_create(self, serializer):
         """Auto-set RW from current user and link personnel by name"""
         # Auto-set RW dan link ke petugas keamanan by nama
         user = self.request.user
-        rw = None
-        
-        if user.role == 'rw':
-            try:
-                rw = user.rw_profile
-            except:
-                raise serializers.ValidationError("User does not have an RW profile.")
-        else:
-            raise serializers.ValidationError("Only RW staff can create security schedules.")
+        rw = get_internal_rw(user)
         
         # Check if there are any active personnel
         active_personnel_count = SecurityPersonnel.objects.filter(rw=rw, status='aktif').count()
@@ -942,6 +1012,16 @@ class SecurityScheduleViewSet(viewsets.ModelViewSet):
         return queryset.order_by('date', 'shift')
     
     @action(detail=False, methods=['get'])
+    def today(self, request):
+        today = timezone.localdate()
+        schedules = self.get_queryset().filter(status='aktif').filter(
+            db_models.Q(schedule_type='daily', date=today)
+            | db_models.Q(schedule_type='weekly', start_date__lte=today, end_date__gte=today)
+            | db_models.Q(schedule_type='monthly', start_date__lte=today, end_date__gte=today, month_day=today.day)
+        )
+        return Response({'results': self.get_serializer(schedules, many=True).data})
+
+    @action(detail=False, methods=['get'])
     def stats(self, request):
         # Statistik jadwal keamanan: total, aktif, dan breakdown per shift
         total = SecuritySchedule.objects.count()
@@ -959,24 +1039,16 @@ class SecurityScheduleViewSet(viewsets.ModelViewSet):
 
 
 class SecurityPersonnelViewSet(viewsets.ModelViewSet):
-    # API master data petugas keamanan, cuma RW yang bisa create/edit
+    # API master data petugas keamanan, dikelola RT.
     queryset = SecurityPersonnel.objects.all()
     serializer_class = SecurityPersonnelSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsRTOrRWForWrite]
     
     def perform_create(self, serializer):
         """Auto-set RW from current user"""
         # Auto-set RW saat RW bikin data petugas baru
         user = self.request.user
-        rw = None
-        
-        if user.role == 'rw':
-            try:
-                rw = user.rw_profile
-            except:
-                raise serializers.ValidationError("User does not have an RW profile.")
-        else:
-            raise serializers.ValidationError("Only RW staff can create security personnel records.")
+        rw = get_internal_rw(user)
         
         serializer.save(rw=rw)
     
