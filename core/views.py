@@ -2,14 +2,17 @@ from rest_framework import viewsets, status, serializers
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated, SAFE_METHODS
+from rest_framework.exceptions import PermissionDenied
 from rest_framework_simplejwt.tokens import RefreshToken
 from django.utils import timezone
 from django.db import models as db_models
 from django.db import transaction
-from .models import User, RW, RT, Resident, Feedback, Announcement, SecuritySchedule, SecurityPersonnel
+from django.db.models import Count
+from django.db.models.deletion import ProtectedError
+from .models import User, RW, RT, House, Family, Resident, Feedback, Announcement, SecuritySchedule, SecurityPersonnel
 from .serializers import (
     UserSerializer, RWSerializer, RTSerializer, LoginSerializer, ResidentSerializer,
-    FeedbackSerializer, FeedbackReplySerializer,
+    HouseSerializer, FamilySerializer, FeedbackSerializer, FeedbackReplySerializer,
     AnnouncementSerializer, SecurityScheduleSerializer, SecurityPersonnelSerializer, RTCreateSerializer, ResidentCreateSerializer
 )
 
@@ -320,21 +323,25 @@ def refresh_token_view(request):
         }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
-class UserViewSet(viewsets.ModelViewSet):
-    # API lengkap buat manage semua user (CRUD)
+class UserViewSet(viewsets.ReadOnlyModelViewSet):
+    # Akun hanya dapat membaca profilnya sendiri.
     queryset = User.objects.all()
     serializer_class = UserSerializer
     permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return User.objects.filter(pk=self.request.user.pk)
     
     @action(detail=False, methods=['get'])
     def stats(self, request):
         # Endpoint buat lihat statistik user (total, aktif, by role)
-        total = User.objects.count()
-        active = User.objects.filter(is_active=True).count()
+        users = self.get_queryset()
+        total = users.count()
+        active = users.filter(is_active=True).count()
         by_role = {
-            'rw': User.objects.filter(role='rw').count(),
-            'rt': User.objects.filter(role='rt').count(),
-            'warga': User.objects.filter(role='warga').count(),
+            'rw': users.filter(role='rw').count(),
+            'rt': users.filter(role='rt').count(),
+            'warga': users.filter(role='warga').count(),
         }
         return Response({
             'total': total,
@@ -570,11 +577,55 @@ class RTViewSet(viewsets.ModelViewSet):
         }, status=status.HTTP_200_OK)
 
 
+class RTStaffOnly(BasePermission):
+    def has_permission(self, request, view):
+        return request.user.is_authenticated and request.user.role == 'rt' and hasattr(request.user, 'rt_profile')
+
+
+class HouseViewSet(viewsets.ModelViewSet):
+    queryset = House.objects.all()
+    serializer_class = HouseSerializer
+    permission_classes = [IsAuthenticated, RTStaffOnly]
+
+    def get_queryset(self):
+        return House.objects.filter(rt=self.request.user.rt_profile).annotate(family_count=Count('families'))
+
+    def perform_create(self, serializer):
+        serializer.save(rt=self.request.user.rt_profile)
+
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response({'error': 'Rumah masih memiliki KK. Pindahkan KK terlebih dahulu.'}, status=status.HTTP_409_CONFLICT)
+
+
+class FamilyViewSet(viewsets.ModelViewSet):
+    queryset = Family.objects.all()
+    serializer_class = FamilySerializer
+    permission_classes = [IsAuthenticated, RTStaffOnly]
+
+    def get_queryset(self):
+        return Family.objects.filter(rt=self.request.user.rt_profile).select_related('house').annotate(resident_count=Count('residents'))
+
+    def perform_create(self, serializer):
+        serializer.save(rt=self.request.user.rt_profile)
+
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response({'error': 'KK masih memiliki anggota. Pindahkan anggota terlebih dahulu.'}, status=status.HTTP_409_CONFLICT)
+
+
 class ResidentViewSet(viewsets.ModelViewSet):
     # API buat manage data warga, auto-filter berdasarkan role (RW/RT/Warga)
     queryset = Resident.objects.all()
     serializer_class = ResidentSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsRTOrRWForWrite]
+
+    def create(self, request, *args, **kwargs):
+        return Response({'error': 'Gunakan pendaftaran warga RT.'}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
     
     def get_queryset(self):
         # Filter warga sesuai role: RW lihat semua, RT lihat warga di RT-nya, Warga cuma lihat diri sendiri
@@ -693,12 +744,14 @@ class FeedbackViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def reply(self, request, pk=None):
         # RT/RW bisa kasih balasan ke feedback warga
+        if request.user.role not in ('rt', 'rw'):
+            raise PermissionDenied('Hanya pengurus yang dapat membalas feedback.')
         feedback = self.get_object()
         serializer = FeedbackReplySerializer(data=request.data)
         
         if serializer.is_valid():
             feedback.reply = serializer.validated_data['reply']
-            feedback.replied_by = serializer.validated_data['replied_by']
+            feedback.replied_by = request.user.name or request.user.email
             feedback.replied_at = timezone.now()
             feedback.save()
             return Response(FeedbackSerializer(feedback).data)
@@ -724,7 +777,7 @@ class FeedbackViewSet(viewsets.ModelViewSet):
         user = self.request.user
         
         # Auto-set RT based on user role if not provided
-        rt = serializer.validated_data.get('rt')
+        rt = None
         if not rt:
             if user.role == 'rt':
                 # RT creates feedback for their own RT
@@ -742,10 +795,14 @@ class FeedbackViewSet(viewsets.ModelViewSet):
                     pass
         
         # Save with user and rt
-        if rt:
-            serializer.save(user=user, rt=rt)
-        else:
-            serializer.save(user=user)
+        if not rt:
+            raise serializers.ValidationError('Akun belum terhubung ke RT.')
+        serializer.save(user=user, rt=rt, author=user.name or user.email)
+
+    def perform_destroy(self, instance):
+        if instance.user_id != self.request.user.id:
+            raise PermissionDenied('Anda hanya dapat menghapus feedback sendiri.')
+        instance.delete()
     
     def perform_update(self, serializer):
         """Override update to check if user is the creator"""
@@ -765,6 +822,11 @@ class AnnouncementViewSet(viewsets.ModelViewSet):
     queryset = Announcement.objects.all()
     serializer_class = AnnouncementSerializer
     permission_classes = [IsAuthenticated]
+
+    def perform_destroy(self, instance):
+        if self.request.user.role not in ('rt', 'rw') or instance.user_id != self.request.user.id:
+            raise PermissionDenied('Anda hanya dapat menghapus pengumuman sendiri.')
+        instance.delete()
     
     def perform_create(self, serializer):
         """Override create to auto-set user, rt, and author from current user"""

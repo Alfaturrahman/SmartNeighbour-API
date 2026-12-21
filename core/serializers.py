@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import User, RW, RT, Resident, Feedback, Announcement, SecuritySchedule, SecurityPersonnel
+from .models import User, RW, RT, House, Family, Resident, Feedback, Announcement, SecuritySchedule, SecurityPersonnel
 from django.utils import timezone
 
 class UserSerializer(serializers.ModelSerializer):
@@ -54,6 +54,53 @@ class LoginSerializer(serializers.Serializer):
     password = serializers.CharField(write_only=True)
 
 
+class HouseSerializer(serializers.ModelSerializer):
+    family_count = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = House
+        fields = ['id', 'number', 'address', 'owner_name', 'family_count', 'created_at']
+        read_only_fields = ['created_at']
+
+    def validate_number(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('Nomor rumah wajib diisi.')
+        rt = self.context['request'].user.rt_profile
+        houses = House.objects.filter(rt=rt, number__iexact=value)
+        if self.instance:
+            houses = houses.exclude(pk=self.instance.pk)
+        if houses.exists():
+            raise serializers.ValidationError('Nomor rumah sudah terdaftar.')
+        return value
+
+
+class FamilySerializer(serializers.ModelSerializer):
+    house_number = serializers.CharField(source='house.number', read_only=True)
+    resident_count = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = Family
+        fields = ['id', 'house', 'house_number', 'number', 'head_name', 'occupancy', 'resident_count', 'created_at']
+        read_only_fields = ['created_at']
+
+    def validate_house(self, house):
+        if house.rt_id != self.context['request'].user.rt_profile.id:
+            raise serializers.ValidationError('Rumah tidak termasuk wilayah RT Anda.')
+        return house
+
+    def validate_number(self, number):
+        number = number.strip()
+        if len(number) != 16 or not number.isascii() or not number.isdigit():
+            raise serializers.ValidationError('Nomor KK harus terdiri dari 16 digit.')
+        families = Family.objects.filter(rt=self.context['request'].user.rt_profile, number=number)
+        if self.instance:
+            families = families.exclude(pk=self.instance.pk)
+        if families.exists():
+            raise serializers.ValidationError('Nomor KK sudah terdaftar.')
+        return number
+
+
 class ResidentSerializer(serializers.ModelSerializer):
     # Serializer Resident, include data user dan RT untuk display
     user_email = serializers.EmailField(source='user.email', read_only=True, required=False)
@@ -61,8 +108,13 @@ class ResidentSerializer(serializers.ModelSerializer):
     
     class Meta:
         model = Resident
-        fields = ['id', 'name', 'address', 'phone', 'email', 'status', 'ktp', 'kk', 'jumlah_keluarga', 'kepala_keluarga', 'user', 'user_email', 'rt', 'rt_name', 'created_at', 'updated_at']
-        read_only_fields = ['user', 'created_at', 'updated_at']
+        fields = ['id', 'name', 'address', 'phone', 'email', 'status', 'ktp', 'kk', 'jumlah_keluarga', 'kepala_keluarga', 'user', 'user_email', 'rt', 'rt_name', 'family', 'created_at', 'updated_at']
+        read_only_fields = ['user', 'rt', 'created_at', 'updated_at']
+
+    def validate_family(self, family):
+        if family and (self.context['request'].user.role != 'rt' or family.rt_id != self.context['request'].user.rt_profile.id):
+            raise serializers.ValidationError('KK tidak termasuk wilayah RT Anda.')
+        return family
 
 
 class FeedbackSerializer(serializers.ModelSerializer):
@@ -75,7 +127,7 @@ class FeedbackSerializer(serializers.ModelSerializer):
     class Meta:
         model = Feedback
         fields = ['id', 'user', 'user_email', 'user_role', 'rt', 'rt_name', 'author', 'title', 'content', 'rating', 'date', 'reply', 'replied_at', 'replied_by', 'created_at', 'updated_at']
-        read_only_fields = ['date', 'replied_at', 'created_at', 'updated_at']
+        read_only_fields = ['user', 'rt', 'author', 'date', 'reply', 'replied_at', 'replied_by', 'created_at', 'updated_at']
     
     def validate_rating(self, value):
         # Validasi rating harus antara 1-5

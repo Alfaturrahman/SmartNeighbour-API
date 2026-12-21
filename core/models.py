@@ -78,6 +78,37 @@ class RT(models.Model):
         return f"RT: {self.name} (under {self.rw.name})"
 
 
+class House(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='houses')
+    number = models.CharField(max_length=80)
+    address = models.CharField(max_length=255, blank=True)
+    owner_name = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['rt', 'number'], name='unique_house_number_per_rt')]
+        ordering = ['number']
+
+    def __str__(self):
+        return self.number
+
+
+class Family(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='families')
+    house = models.ForeignKey(House, on_delete=models.PROTECT, related_name='families')
+    number = models.CharField(max_length=16)
+    head_name = models.CharField(max_length=200)
+    occupancy = models.CharField(max_length=10, choices=[('owner', 'Pemilik'), ('tenant', 'Penyewa'), ('other', 'Lainnya')], default='owner')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['rt', 'number'], name='unique_family_number_per_rt')]
+        ordering = ['head_name']
+
+    def __str__(self):
+        return self.head_name
+
+
 class Resident(models.Model):
     # Model data warga/resident, bisa link ke User atau stand-alone
     STATUS_CHOICES = [
@@ -99,6 +130,7 @@ class Resident(models.Model):
     
     user = models.OneToOneField(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='resident_profile')
     rt = models.ForeignKey(RT, on_delete=models.CASCADE, related_name='residents', null=True, blank=True)
+    family = models.ForeignKey(Family, on_delete=models.PROTECT, null=True, blank=True, related_name='residents')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     

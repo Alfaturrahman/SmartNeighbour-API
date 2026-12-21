@@ -6,7 +6,7 @@ from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import Announcement, RT, RW, Resident, SecurityPersonnel, SecuritySchedule, User
+from .models import Announcement, Feedback, House, Family, RT, RW, Resident, SecurityPersonnel, SecuritySchedule, User
 from .views import get_internal_rw
 
 
@@ -71,3 +71,39 @@ class DashboardEndpointTests(TestCase):
         warga = User.objects.create(email='warga@example.test', role='warga')
         self.client.force_authenticate(user=warga)
         self.assertEqual(self.client.post('/api/imports/residents/', {'rows': rows}, format='json').status_code, 403)
+
+    def test_houses_families_scope_and_delete_protection(self):
+        house_response = self.client.post('/api/houses/', {'number': 'A-01'}, format='json')
+        self.assertEqual(house_response.status_code, 201)
+        house_id = house_response.data['id']
+        for index in (1, 2):
+            response = self.client.post('/api/families/', {'house': house_id, 'number': f'320101010101000{index}', 'head_name': f'Keluarga {index}', 'occupancy': 'tenant'}, format='json')
+            self.assertEqual(response.status_code, 201)
+        self.assertEqual(self.client.delete(f'/api/houses/{house_id}/').status_code, 409)
+
+        other_user = User.objects.create(email='rt2@example.test', role='rt')
+        RT.objects.create(name='RT lain', user=other_user, rw=self.rw)
+        self.client.force_authenticate(user=other_user)
+        self.assertEqual(self.client.get(f'/api/houses/{house_id}/').status_code, 404)
+        self.assertEqual(self.client.post('/api/families/', {'house': house_id, 'number': '3201010101010003', 'head_name': 'Lain'}, format='json').status_code, 400)
+        other_house = House.objects.create(rt=other_user.rt_profile, number='B-01')
+        other_family = Family.objects.create(rt=other_user.rt_profile, house=other_house, number='3201010101010004', head_name='Lain')
+        self.client.force_authenticate(user=self.user)
+        family = Family.objects.filter(house_id=house_id).first()
+        resident = Resident.objects.create(name='A', email='a@example.test', phone='1', address='A', rt=self.rt, family=family)
+        self.assertEqual(self.client.delete(f'/api/families/{family.id}/').status_code, 409)
+        self.assertEqual(self.client.patch(f'/api/residents/{resident.id}/', {'family': other_family.id}, format='json').status_code, 400)
+        self.assertEqual(self.client.patch(f'/api/residents/{resident.id}/', {'rt': other_user.rt_profile.id}, format='json').status_code, 200)
+        resident.refresh_from_db()
+        self.assertEqual(resident.rt, self.rt)
+        self.assertEqual(self.client.patch(f'/api/residents/{resident.id}/', {'family': None}, format='json').status_code, 200)
+
+    def test_resident_cannot_manage_other_users_or_feedback(self):
+        warga = User.objects.create(email='warga2@example.test', role='warga', name='Warga')
+        Resident.objects.create(name='Warga', email=warga.email, phone='1', address='A', rt=self.rt, user=warga)
+        feedback = Feedback.objects.create(rt=self.rt, user=self.user, author='RT', title='Masukan', content='Pesan')
+        self.client.force_authenticate(user=warga)
+        self.assertEqual(self.client.patch(f'/api/users/{self.user.id}/', {'role': 'warga'}, format='json').status_code, 405)
+        self.assertEqual(self.client.get(f'/api/users/{self.user.id}/').status_code, 404)
+        self.assertEqual(self.client.post(f'/api/feedbacks/{feedback.id}/reply/', {'reply': 'A', 'replied_by': 'RT'}, format='json').status_code, 403)
+        self.assertEqual(self.client.delete(f'/api/feedbacks/{feedback.id}/').status_code, 403)
