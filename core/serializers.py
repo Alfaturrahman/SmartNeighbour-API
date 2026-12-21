@@ -1,6 +1,8 @@
 from rest_framework import serializers
 from .models import User, RW, RT, House, Family, Resident, Feedback, Announcement, SecuritySchedule, SecurityPersonnel
 from django.utils import timezone
+from django.db import transaction
+from secrets import token_urlsafe
 
 class UserSerializer(serializers.ModelSerializer):
     # Serializer buat User, auto-hash password saat create/update
@@ -13,6 +15,7 @@ class UserSerializer(serializers.ModelSerializer):
             'updated_at': {'read_only': True},
         }
     
+    @transaction.atomic
     def create(self, validated_data):
         # Buat user baru dan hash passwordnya
         user = User(**validated_data)
@@ -192,11 +195,10 @@ class RTCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError('Email sudah terdaftar')
         return value
     
+    @transaction.atomic
     def create(self, validated_data):
         """Auto-create User dan RT profile"""
-        # Bikin User + RT profile sekaligus, password default: passw0rd
-        # Static default password for all new accounts
-        generated_password = 'passw0rd'
+        generated_password = token_urlsafe(18)
         
         # Create User
         user = User(
@@ -246,11 +248,10 @@ class ResidentCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError('Email sudah terdaftar')
         return value
     
+    @transaction.atomic
     def create(self, validated_data):
         """Auto-create User dan Resident profile"""
-        # Bikin User + Resident profile sekaligus, password default: passw0rd
-        # Static default password for all new accounts
-        generated_password = 'passw0rd'
+        generated_password = token_urlsafe(18)
         
         # Create User
         user = User(

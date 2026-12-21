@@ -107,3 +107,17 @@ class DashboardEndpointTests(TestCase):
         self.assertEqual(self.client.get(f'/api/users/{self.user.id}/').status_code, 404)
         self.assertEqual(self.client.post(f'/api/feedbacks/{feedback.id}/reply/', {'reply': 'A', 'replied_by': 'RT'}, format='json').status_code, 403)
         self.assertEqual(self.client.delete(f'/api/feedbacks/{feedback.id}/').status_code, 403)
+
+    def test_new_and_reset_passwords_are_unique(self):
+        passwords = []
+        resident_id = None
+        for index in (1, 2):
+            response = self.client.post('/api/rt/create_resident/', {'name': f'Warga {index}', 'email': f'new{index}@example.test'}, format='json')
+            self.assertEqual(response.status_code, 201)
+            passwords.append(response.data['data']['generated_password'])
+            resident_id = response.data['data']['resident_id']
+            self.assertTrue(User.objects.get(email=f'new{index}@example.test').check_password(passwords[-1]))
+        response = self.client.post(f'/api/rt/{resident_id}/reset_password/', {}, format='json')
+        self.assertEqual(response.status_code, 200)
+        passwords.append(response.data['data']['new_password'])
+        self.assertEqual(len(set(passwords)), 3)

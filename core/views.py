@@ -9,6 +9,7 @@ from django.db import models as db_models
 from django.db import transaction
 from django.db.models import Count
 from django.db.models.deletion import ProtectedError
+from secrets import token_urlsafe
 from .models import User, RW, RT, House, Family, Resident, Feedback, Announcement, SecuritySchedule, SecurityPersonnel
 from .serializers import (
     UserSerializer, RWSerializer, RTSerializer, LoginSerializer, ResidentSerializer,
@@ -444,7 +445,7 @@ class RWViewSet(viewsets.ModelViewSet):
             )
         
         # Generate new password
-        new_password = 'passw0rd'
+        new_password = token_urlsafe(18)
         
         # Set new password to user
         rt.user.set_password(new_password)
@@ -558,7 +559,7 @@ class RTViewSet(viewsets.ModelViewSet):
             )
         
         # Generate new password
-        new_password = 'passw0rd'
+        new_password = token_urlsafe(18)
         
         # Set new password to user
         resident.user.set_password(new_password)
