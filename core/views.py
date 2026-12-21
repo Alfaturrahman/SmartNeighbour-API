@@ -10,6 +10,8 @@ from django.db import transaction
 from django.db.models import Count
 from django.db.models.deletion import ProtectedError
 from secrets import token_urlsafe
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from .models import User, RW, RT, House, Family, Resident, Feedback, Announcement, SecuritySchedule, SecurityPersonnel
 from .serializers import (
     UserSerializer, RWSerializer, RTSerializer, LoginSerializer, ResidentSerializer,
@@ -117,6 +119,7 @@ def login_view(request):
             refresh['user_id'] = user.id
             refresh['email'] = user.email
             refresh['role'] = user.role
+            refresh['auth_version'] = user.auth_version
             
             # Get access token from refresh token
             access = refresh.access_token
@@ -176,6 +179,8 @@ def current_user(request):
         
         try:
             user = User.objects.get(id=user_id, is_active=True)
+            if token.get('auth_version', 0) != user.auth_version:
+                return Response({'error': 'Sesi sudah tidak berlaku.'}, status=status.HTTP_401_UNAUTHORIZED)
             return Response(UserSerializer(user).data)
         except User.DoesNotExist:
             return Response({
@@ -234,6 +239,8 @@ def verify_token(request):
         
         try:
             user = User.objects.get(id=user_id, is_active=True)
+            if token.get('auth_version', 0) != user.auth_version:
+                return Response({'valid': False, 'error': 'Sesi sudah tidak berlaku.'}, status=status.HTTP_401_UNAUTHORIZED)
             return Response({
                 'valid': True,
                 'user': UserSerializer(user).data,
@@ -295,6 +302,8 @@ def refresh_token_view(request):
         # Verify user exists and is active
         try:
             user = User.objects.get(id=user_id, is_active=True)
+            if token.get('auth_version', 0) != user.auth_version:
+                return Response({'error': 'Sesi sudah tidak berlaku.'}, status=status.HTTP_401_UNAUTHORIZED)
         except User.DoesNotExist:
             return Response({
                 'error': 'User tidak ditemukan atau tidak aktif'
@@ -322,6 +331,29 @@ def refresh_token_view(request):
             'error': str(e),
             'traceback': traceback.format_exc() if request.data.get('debug') else None
         }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def change_password(request):
+    current = request.data.get('old_password')
+    new = request.data.get('new_password')
+    if not isinstance(current, str) or not isinstance(new, str):
+        return Response({'error': 'Sandi saat ini dan sandi baru wajib diisi.'}, status=400)
+    with transaction.atomic():
+        user = User.objects.select_for_update().get(pk=request.user.pk)
+        if not user.check_password(current):
+            return Response({'error': 'Sandi saat ini tidak benar.'}, status=400)
+        if user.check_password(new):
+            return Response({'error': 'Sandi baru harus berbeda dari sandi saat ini.'}, status=400)
+        try:
+            validate_password(new, user=user)
+        except DjangoValidationError as exc:
+            return Response({'error': ' '.join(exc.messages)}, status=400)
+        user.set_password(new)
+        user.auth_version += 1
+        user.save(update_fields=['password', 'auth_version'])
+    return Response({'message': 'Sandi berhasil diubah. Silakan masuk kembali.'})
 
 
 class UserViewSet(viewsets.ReadOnlyModelViewSet):
@@ -449,7 +481,8 @@ class RWViewSet(viewsets.ModelViewSet):
         
         # Set new password to user
         rt.user.set_password(new_password)
-        rt.user.save()
+        rt.user.auth_version = db_models.F('auth_version') + 1
+        rt.user.save(update_fields=['password', 'auth_version'])
         
         return Response({
             'success': True,
@@ -563,7 +596,8 @@ class RTViewSet(viewsets.ModelViewSet):
         
         # Set new password to user
         resident.user.set_password(new_password)
-        resident.user.save()
+        resident.user.auth_version = db_models.F('auth_version') + 1
+        resident.user.save(update_fields=['password', 'auth_version'])
         
         return Response({
             'success': True,

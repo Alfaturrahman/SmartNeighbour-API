@@ -182,3 +182,18 @@ class DashboardEndpointTests(TestCase):
         call_command('generate_monthly_fees', period='2026-12-01', verbosity=0)
         call_command('generate_monthly_fees', period='2026-12-01', verbosity=0)
         self.assertEqual(FeeInvoice.objects.count(), 1)
+
+    def test_password_change_revokes_access_and_refresh_tokens(self):
+        self.user.set_password('SandiLama!892')
+        self.user.save()
+        client = APIClient()
+        login = client.post('/api/auth/login/', {'email': self.user.email, 'password': 'SandiLama!892'}, format='json')
+        self.assertEqual(login.status_code, 200)
+        access, refresh = login.data['access'], login.data['refresh']
+        client.credentials(HTTP_AUTHORIZATION=f'Bearer {access}')
+        self.assertEqual(client.post('/api/auth/change-password/', {'old_password': 'salah', 'new_password': 'SandiBaru!583'}, format='json').status_code, 400)
+        self.assertEqual(client.post('/api/auth/change-password/', {'old_password': 'SandiLama!892', 'new_password': 'SandiBaru!583'}, format='json').status_code, 200)
+        self.assertEqual(client.get('/api/residents/').status_code, 401)
+        client.credentials()
+        self.assertEqual(client.post('/api/auth/refresh/', {'refresh': refresh}, format='json').status_code, 401)
+        self.assertEqual(client.post('/api/auth/login/', {'email': self.user.email, 'password': 'SandiBaru!583'}, format='json').status_code, 200)

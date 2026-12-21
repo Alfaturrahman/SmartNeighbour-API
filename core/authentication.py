@@ -17,6 +17,8 @@ class CustomJWTAuthentication(JWTAuthentication):
         try:
             user_id = validated_token.get('user_id')
             user = User.objects.get(id=user_id, is_active=True)
+            if validated_token.get('auth_version', 0) != user.auth_version:
+                raise InvalidToken('Session has been revoked')
             return user
         except User.DoesNotExist:
             raise InvalidToken('User not found')

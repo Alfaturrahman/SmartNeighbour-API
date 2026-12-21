@@ -25,6 +25,7 @@ urlpatterns = [
     path('auth/login/', views.login_view, name='login'),
     path('auth/refresh/', views.refresh_token_view, name='refresh-token'),
     path('auth/me/', views.current_user, name='current-user'),
+    path('auth/change-password/', views.change_password, name='change-password'),
     path('auth/verify/', views.verify_token, name='verify-token'),
     path('auth/test/', plain_views.verify_token_plain, name='test-plain'),
     path('imports/<str:kind>/', views.import_master_data, name='import-master-data'),

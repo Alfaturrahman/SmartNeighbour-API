@@ -27,7 +27,9 @@ def verify_token_plain(request):
         token = AccessToken(token_string)
         user_id = token.get('user_id')
         
-        user = User.objects.get(id=user_id)
+        user = User.objects.get(id=user_id, is_active=True)
+        if token.get('auth_version', 0) != user.auth_version:
+            return JsonResponse({'error': 'Session has been revoked'}, status=401)
         
         return JsonResponse({
             'success': True,
