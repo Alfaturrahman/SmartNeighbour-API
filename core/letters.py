@@ -6,6 +6,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .models import LetterRequest, LetterSequence, Resident, RT
+from .scoping import household_rt
 
 
 class LetterInput(serializers.Serializer):
@@ -32,6 +33,8 @@ class LetterViewSet(viewsets.GenericViewSet):
         try:
             if user.role == 'rt':
                 return LetterRequest.objects.filter(rt=user.rt_profile)
+            if user.role == 'staff' and household_rt(user):
+                return LetterRequest.objects.filter(rt=household_rt(user))
             if user.role == 'warga':
                 return LetterRequest.objects.filter(requested_by=user, resident=user.resident_profile)
         except (RT.DoesNotExist, Resident.DoesNotExist):
@@ -39,7 +42,7 @@ class LetterViewSet(viewsets.GenericViewSet):
         return LetterRequest.objects.none()
 
     def list(self, request):
-        if request.user.role not in ('rt', 'warga'):
+        if request.user.role not in ('rt', 'warga') and not household_rt(request.user):
             return Response({'error': 'Tidak memiliki akses persuratan.'}, status=403)
         page = self.paginate_queryset(self.get_queryset())
         return self.get_paginated_response(self.get_serializer(page, many=True).data)

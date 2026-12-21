@@ -16,7 +16,7 @@ def actor_scope(user):
     try:
         if user.role == 'rt':
             return user.rt_profile, None
-        if user.role == 'staff' and user.staff_profile.position == 'bendahara':
+        if user.role == 'staff' and user.staff_profile.position in ('bendahara', 'penagih'):
             return user.staff_profile.rt, None
         if user.role == 'warga':
             resident = user.resident_profile
@@ -119,11 +119,12 @@ class FeeTypeViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         rt, _ = actor_scope(self.request.user)
-        return FeeType.objects.filter(rt=rt).order_by('name', 'id') if rt and self.request.user.role in ('rt', 'staff') else FeeType.objects.none()
+        authorized = bool(rt) and (self.request.user.role == 'rt' or (self.request.user.role == 'staff' and self.request.user.staff_profile.position == 'bendahara'))
+        return FeeType.objects.filter(rt=rt).order_by('name', 'id') if rt and authorized else FeeType.objects.none()
 
     def perform_create(self, serializer):
         rt, _ = actor_scope(self.request.user)
-        if not rt or self.request.user.role not in ('rt', 'staff'):
+        if not rt or self.request.user.role not in ('rt', 'staff') or (self.request.user.role == 'staff' and self.request.user.staff_profile.position != 'bendahara'):
             from rest_framework.exceptions import PermissionDenied
             raise PermissionDenied('Hanya pengurus RT yang dapat mengelola iuran.')
         serializer.save(rt=rt)
@@ -221,7 +222,7 @@ class FeePaymentViewSet(viewsets.GenericViewSet):
 
     @action(detail=True, methods=['post'])
     def verify(self, request, pk=None):
-        if request.user.role not in ('rt', 'staff') or not actor_scope(request.user)[0]:
+        if request.user.role not in ('rt', 'staff') or not actor_scope(request.user)[0] or (request.user.role == 'staff' and request.user.staff_profile.position != 'bendahara'):
             return Response({'error': 'Hanya ketua atau bendahara yang dapat memverifikasi pembayaran.'}, status=403)
         decision = request.data.get('decision')
         if decision not in ('confirm', 'reject'):

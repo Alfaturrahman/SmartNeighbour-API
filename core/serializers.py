@@ -1,14 +1,23 @@
 from rest_framework import serializers
-from .models import User, RW, RT, House, Family, Resident, Feedback, Announcement, SecuritySchedule, SecurityPersonnel
+from .models import User, RW, RT, RTStaff, House, Family, Resident, Feedback, Announcement, SecuritySchedule, SecurityPersonnel
+from .scoping import household_rt
 from django.utils import timezone
 from django.db import transaction
 from secrets import token_urlsafe
 
 class UserSerializer(serializers.ModelSerializer):
     # Serializer buat User, auto-hash password saat create/update
+    staff_position = serializers.SerializerMethodField()
+
+    def get_staff_position(self, obj):
+        try:
+            return obj.staff_profile.position if obj.role == 'staff' else None
+        except RTStaff.DoesNotExist:
+            return None
+
     class Meta:
         model = User
-        fields = ['id', 'email', 'password', 'name', 'role', 'is_active', 'created_at', 'updated_at']
+        fields = ['id', 'email', 'password', 'name', 'role', 'staff_position', 'is_active', 'created_at', 'updated_at']
         extra_kwargs = {
             'password': {'write_only': True},
             'created_at': {'read_only': True},
@@ -69,7 +78,7 @@ class HouseSerializer(serializers.ModelSerializer):
         value = value.strip()
         if not value:
             raise serializers.ValidationError('Nomor rumah wajib diisi.')
-        rt = self.context['request'].user.rt_profile
+        rt = household_rt(self.context['request'].user)
         houses = House.objects.filter(rt=rt, number__iexact=value)
         if self.instance:
             houses = houses.exclude(pk=self.instance.pk)
@@ -88,7 +97,8 @@ class FamilySerializer(serializers.ModelSerializer):
         read_only_fields = ['created_at']
 
     def validate_house(self, house):
-        if house.rt_id != self.context['request'].user.rt_profile.id:
+        rt = household_rt(self.context['request'].user)
+        if not rt or house.rt_id != rt.id:
             raise serializers.ValidationError('Rumah tidak termasuk wilayah RT Anda.')
         return house
 
@@ -96,7 +106,7 @@ class FamilySerializer(serializers.ModelSerializer):
         number = number.strip()
         if len(number) != 16 or not number.isascii() or not number.isdigit():
             raise serializers.ValidationError('Nomor KK harus terdiri dari 16 digit.')
-        families = Family.objects.filter(rt=self.context['request'].user.rt_profile, number=number)
+        families = Family.objects.filter(rt=household_rt(self.context['request'].user), number=number)
         if self.instance:
             families = families.exclude(pk=self.instance.pk)
         if families.exists():
@@ -115,7 +125,8 @@ class ResidentSerializer(serializers.ModelSerializer):
         read_only_fields = ['user', 'rt', 'created_at', 'updated_at']
 
     def validate_family(self, family):
-        if family and (self.context['request'].user.role != 'rt' or family.rt_id != self.context['request'].user.rt_profile.id):
+        rt = household_rt(self.context['request'].user)
+        if family and (not rt or family.rt_id != rt.id):
             raise serializers.ValidationError('KK tidak termasuk wilayah RT Anda.')
         return family
 

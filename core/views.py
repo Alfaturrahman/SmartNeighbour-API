@@ -18,6 +18,7 @@ from .serializers import (
     HouseSerializer, FamilySerializer, FeedbackSerializer, FeedbackReplySerializer,
     AnnouncementSerializer, SecurityScheduleSerializer, SecurityPersonnelSerializer, RTCreateSerializer, ResidentCreateSerializer
 )
+from .scoping import household_rt
 
 
 class IsRTOrRWForWrite(BasePermission):
@@ -42,18 +43,14 @@ def get_internal_rw(user):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def import_master_data(request, kind):
-    if request.user.role != 'rt':
-        return Response({'error': 'Hanya RT yang dapat mengimpor data.'}, status=status.HTTP_403_FORBIDDEN)
     if kind not in ('residents', 'security-personnel'):
         return Response({'error': 'Jenis data tidak didukung.'}, status=status.HTTP_404_NOT_FOUND)
+    rt = household_rt(request.user)
+    if not rt or (kind == 'security-personnel' and request.user.role != 'rt'):
+        return Response({'error': 'Tidak memiliki izin mengimpor data ini.'}, status=status.HTTP_403_FORBIDDEN)
     rows = request.data.get('rows') if isinstance(request.data, dict) else None
     if not isinstance(rows, list) or not 1 <= len(rows) <= 500 or any(not isinstance(row, dict) for row in rows):
         return Response({'error': 'Kirim 1 sampai 500 baris data.'}, status=status.HTTP_400_BAD_REQUEST)
-    try:
-        rt = request.user.rt_profile
-    except RT.DoesNotExist:
-        return Response({'error': 'Akun RT belum memiliki wilayah.'}, status=status.HTTP_400_BAD_REQUEST)
-
     result = {'created': 0, 'skipped': 0, 'errors': []}
     with transaction.atomic():
         for number, row in enumerate(rows, start=2):
@@ -527,18 +524,11 @@ class RTViewSet(viewsets.ModelViewSet):
         """Endpoint untuk RT membuat akun Warga baru"""
         # RT bisa daftarin warga baru, auto-create User sama generate password
         # Verify user is RT
-        if request.user.role != 'rt':
+        rt = household_rt(request.user)
+        if not rt:
             return Response(
                 {'error': 'Hanya RT yang dapat membuat akun Warga'},
                 status=status.HTTP_403_FORBIDDEN
-            )
-        
-        try:
-            rt = request.user.rt_profile
-        except RT.DoesNotExist:
-            return Response(
-                {'error': 'RT profile tidak ditemukan'},
-                status=status.HTTP_400_BAD_REQUEST
             )
         
         serializer = ResidentCreateSerializer(
@@ -569,18 +559,11 @@ class RTViewSet(viewsets.ModelViewSet):
         """Reset Resident password - RT endpoint to generate new password for Resident"""
         # RT bisa reset password warga kalau lupa, return password baru
         # Verify user is RT
-        if request.user.role != 'rt':
+        rt = household_rt(request.user)
+        if not rt:
             return Response(
                 {'error': 'Hanya RT yang dapat reset password Warga'},
                 status=status.HTTP_403_FORBIDDEN
-            )
-        
-        try:
-            rt = request.user.rt_profile
-        except RT.DoesNotExist:
-            return Response(
-                {'error': 'RT profile tidak ditemukan'},
-                status=status.HTTP_400_BAD_REQUEST
             )
         
         try:
@@ -590,6 +573,8 @@ class RTViewSet(viewsets.ModelViewSet):
                 {'error': 'Warga tidak ditemukan atau bukan milik RT ini'},
                 status=status.HTTP_404_NOT_FOUND
             )
+        if not resident.user_id:
+            return Response({'error': 'Warga ini belum memiliki akun login.'}, status=status.HTTP_400_BAD_REQUEST)
         
         # Generate new password
         new_password = token_urlsafe(18)
@@ -614,7 +599,7 @@ class RTViewSet(viewsets.ModelViewSet):
 
 class RTStaffOnly(BasePermission):
     def has_permission(self, request, view):
-        return request.user.is_authenticated and request.user.role == 'rt' and hasattr(request.user, 'rt_profile')
+        return request.user.is_authenticated and bool(household_rt(request.user))
 
 
 class HouseViewSet(viewsets.ModelViewSet):
@@ -623,10 +608,10 @@ class HouseViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, RTStaffOnly]
 
     def get_queryset(self):
-        return House.objects.filter(rt=self.request.user.rt_profile).annotate(family_count=Count('families'))
+        return House.objects.filter(rt=household_rt(self.request.user)).annotate(family_count=Count('families'))
 
     def perform_create(self, serializer):
-        serializer.save(rt=self.request.user.rt_profile)
+        serializer.save(rt=household_rt(self.request.user))
 
     def destroy(self, request, *args, **kwargs):
         try:
@@ -641,10 +626,10 @@ class FamilyViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, RTStaffOnly]
 
     def get_queryset(self):
-        return Family.objects.filter(rt=self.request.user.rt_profile).select_related('house').annotate(resident_count=Count('residents'))
+        return Family.objects.filter(rt=household_rt(self.request.user)).select_related('house').annotate(resident_count=Count('residents'))
 
     def perform_create(self, serializer):
-        serializer.save(rt=self.request.user.rt_profile)
+        serializer.save(rt=household_rt(self.request.user))
 
     def destroy(self, request, *args, **kwargs):
         try:
@@ -653,11 +638,16 @@ class FamilyViewSet(viewsets.ModelViewSet):
             return Response({'error': 'KK masih memiliki anggota. Pindahkan anggota terlebih dahulu.'}, status=status.HTTP_409_CONFLICT)
 
 
+class ResidentPermission(BasePermission):
+    def has_permission(self, request, view):
+        return request.method in SAFE_METHODS or request.user.role == 'rw' or bool(household_rt(request.user))
+
+
 class ResidentViewSet(viewsets.ModelViewSet):
     # API buat manage data warga, auto-filter berdasarkan role (RW/RT/Warga)
     queryset = Resident.objects.all()
     serializer_class = ResidentSerializer
-    permission_classes = [IsAuthenticated, IsRTOrRWForWrite]
+    permission_classes = [IsAuthenticated, ResidentPermission]
 
     def create(self, request, *args, **kwargs):
         return Response({'error': 'Gunakan pendaftaran warga RT.'}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
@@ -683,6 +673,8 @@ class ResidentViewSet(viewsets.ModelViewSet):
                 queryset = queryset.filter(rt=rt)
             except RT.DoesNotExist:
                 queryset = queryset.none()
+        elif user.role == 'staff' and household_rt(user):
+            queryset = queryset.filter(rt=household_rt(user))
         elif user.role == 'warga':
             # Warga only sees themselves
             try:
@@ -727,9 +719,10 @@ class ResidentViewSet(viewsets.ModelViewSet):
     
     @action(detail=False, methods=['get'])
     def stats(self, request):
-        total = Resident.objects.count()
-        active = Resident.objects.filter(status='aktif').count()
-        inactive = Resident.objects.filter(status='tidak aktif').count()
+        residents = self.get_queryset()
+        total = residents.count()
+        active = residents.filter(status='aktif').count()
+        inactive = residents.filter(status='tidak aktif').count()
         return Response({
             'total': total,
             'active': active,
@@ -795,10 +788,11 @@ class FeedbackViewSet(viewsets.ModelViewSet):
     
     @action(detail=False, methods=['get'])
     def stats(self, request):
-        total = Feedback.objects.count()
-        replied = Feedback.objects.filter(reply__isnull=False).count()
-        unreplied = Feedback.objects.filter(reply__isnull=True).count()
-        avg_rating = Feedback.objects.aggregate(db_models.Avg('rating'))['rating__avg'] or 0
+        feedbacks = self.get_queryset()
+        total = feedbacks.count()
+        replied = feedbacks.filter(reply__isnull=False).exclude(reply='').count()
+        unreplied = total - replied
+        avg_rating = feedbacks.aggregate(db_models.Avg('rating'))['rating__avg'] or 0
         return Response({
             'total': total,
             'replied': replied,

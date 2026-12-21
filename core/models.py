@@ -98,7 +98,7 @@ class House(models.Model):
 class RTStaff(models.Model):
     rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='staff')
     user = models.OneToOneField(User, on_delete=models.PROTECT, related_name='staff_profile')
-    position = models.CharField(max_length=20, choices=[('bendahara', 'Bendahara')])
+    position = models.CharField(max_length=20, choices=[('bendahara', 'Bendahara'), ('sekretaris', 'Sekretaris'), ('penagih', 'Petugas penagihan')])
     created_at = models.DateTimeField(auto_now_add=True)
 
 

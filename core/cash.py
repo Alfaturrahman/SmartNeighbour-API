@@ -34,6 +34,7 @@ def account_balance(account):
 class StaffInput(serializers.Serializer):
     name = serializers.CharField(max_length=200)
     email = serializers.EmailField(max_length=255)
+    position = serializers.ChoiceField(choices=['bendahara', 'sekretaris', 'penagih'], default='bendahara')
 
     def validate_email(self, value):
         value = value.strip().lower()
@@ -79,7 +80,7 @@ class StaffViewSet(viewsets.GenericViewSet):
                 user = User(email=serializer.validated_data['email'], name=serializer.validated_data['name'], role='staff')
                 user.set_password(password)
                 user.save()
-                staff = RTStaff.objects.create(rt=rt, user=user, position='bendahara')
+                staff = RTStaff.objects.create(rt=rt, user=user, position=serializer.validated_data['position'])
         except IntegrityError:
             return Response({'error': 'Email sudah terdaftar.'}, status=400)
         return Response({'staff': self.get_serializer(staff).data, 'password': password}, status=201)
