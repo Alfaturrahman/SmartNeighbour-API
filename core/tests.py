@@ -1,12 +1,14 @@
 from types import SimpleNamespace
 
 from datetime import timedelta
+from uuid import uuid4
 
 from django.test import SimpleTestCase, TestCase
+from django.core.management import call_command
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import Announcement, Feedback, House, Family, RT, RW, Resident, SecurityPersonnel, SecuritySchedule, User
+from .models import Announcement, Feedback, FeeInvoice, FeeType, House, Family, RT, RW, Resident, SecurityPersonnel, SecuritySchedule, User
 from .views import get_internal_rw
 
 
@@ -121,3 +123,62 @@ class DashboardEndpointTests(TestCase):
         self.assertEqual(response.status_code, 200)
         passwords.append(response.data['data']['new_password'])
         self.assertEqual(len(set(passwords)), 3)
+
+    def test_house_billing_partial_transfer_verification_and_idempotency(self):
+        house = House.objects.create(rt=self.rt, number='A-01')
+        fee = self.client.post('/api/fee-types/', {'name': 'Kebersihan', 'amount': '100000.00'}, format='json')
+        self.assertEqual(fee.status_code, 201)
+        generate_url = f"/api/fee-types/{fee.data['id']}/generate/"
+        self.assertEqual(self.client.post(generate_url, {'period': '2026-12-01'}, format='json').data['created'], 1)
+        self.assertEqual(self.client.post(generate_url, {'period': '2026-12-01'}, format='json').data['created'], 0)
+        invoice = self.client.get('/api/fee-invoices/').data['results'][0]
+        payload = {'idempotency_key': str(uuid4()), 'house': house.id, 'method': 'transfer', 'allocations': [{'invoice': invoice['id'], 'amount': '40000.00'}]}
+        payment = self.client.post('/api/fee-payments/', payload, format='json')
+        self.assertEqual(payment.status_code, 201)
+        self.assertEqual(payment.data['status'], 'pending')
+        self.assertEqual(self.client.get('/api/fee-invoices/').data['results'][0]['outstanding'], '100000.00')
+        replay = self.client.post('/api/fee-payments/', payload, format='json')
+        self.assertEqual(replay.status_code, 200)
+        self.assertEqual(replay.data['id'], payment.data['id'])
+        self.assertEqual(self.client.post(f"/api/fee-payments/{payment.data['id']}/verify/", {'decision': 'confirm'}, format='json').status_code, 200)
+        self.assertEqual(self.client.get('/api/fee-invoices/').data['results'][0]['outstanding'], '60000.00')
+        self.assertEqual(self.client.post(f"/api/fee-payments/{payment.data['id']}/verify/", {'decision': 'confirm'}, format='json').status_code, 409)
+        overpay = {**payload, 'idempotency_key': str(uuid4()), 'method': 'cash', 'allocations': [{'invoice': invoice['id'], 'amount': '60000.01'}]}
+        self.assertEqual(self.client.post('/api/fee-payments/', overpay, format='json').status_code, 400)
+
+        other_user = User.objects.create(email='rt3@example.test', role='rt')
+        RT.objects.create(name='RT 3', user=other_user, rw=self.rw)
+        self.client.force_authenticate(user=other_user)
+        self.assertEqual(self.client.get('/api/fee-invoices/').data['count'], 0)
+        self.assertEqual(self.client.post('/api/fee-payments/', {**payload, 'idempotency_key': str(uuid4())}, format='json').status_code, 404)
+
+    def test_warga_transfer_is_scoped_and_conflicting_verification_fails(self):
+        house = House.objects.create(rt=self.rt, number='A-02')
+        family = Family.objects.create(rt=self.rt, house=house, number='3201010101010005', head_name='Warga')
+        warga = User.objects.create(email='pay@example.test', role='warga', name='Warga')
+        Resident.objects.create(rt=self.rt, user=warga, family=family, name='Warga', email=warga.email, phone='1', address='A')
+        fee = self.client.post('/api/fee-types/', {'name': 'Iuran', 'amount': '100.00'}, format='json')
+        fee_id = fee.data['id']
+        self.client.post(f'/api/fee-types/{fee_id}/generate/', {'period': '2026-12-01'}, format='json')
+        invoice_id = self.client.get('/api/fee-invoices/').data['results'][0]['id']
+        self.client.force_authenticate(user=warga)
+        payload = {'idempotency_key': str(uuid4()), 'house': house.id, 'method': 'transfer', 'allocations': [{'invoice': invoice_id, 'amount': '100.00'}]}
+        first = self.client.post('/api/fee-payments/', payload, format='json')
+        second = self.client.post('/api/fee-payments/', {**payload, 'idempotency_key': str(uuid4())}, format='json')
+        self.assertEqual((first.status_code, second.status_code), (201, 201))
+        self.assertEqual(self.client.post(f"/api/fee-payments/{first.data['id']}/verify/", {'decision': 'confirm'}, format='json').status_code, 403)
+        self.assertEqual(self.client.post('/api/fee-payments/', {**payload, 'idempotency_key': str(uuid4()), 'method': 'cash'}, format='json').status_code, 403)
+        self.client.force_authenticate(user=self.user)
+        self.assertEqual(self.client.post(f"/api/fee-payments/{first.data['id']}/verify/", {'decision': 'confirm'}, format='json').status_code, 200)
+        self.assertEqual(self.client.post(f"/api/fee-payments/{second.data['id']}/verify/", {'decision': 'confirm'}, format='json').status_code, 409)
+        self.assertEqual(self.client.get('/api/fee-invoices/').data['results'][0]['outstanding'], '0.00')
+        self.assertEqual(self.client.post(f"/api/fee-payments/{first.data['id']}/reverse/", {'reason': 'Salah catat'}, format='json').status_code, 200)
+        self.assertEqual(self.client.get('/api/fee-invoices/').data['results'][0]['outstanding'], '100.00')
+        self.assertEqual(self.client.post(f"/api/fee-payments/{first.data['id']}/reverse/", {'reason': 'Salah catat'}, format='json').status_code, 409)
+
+    def test_scheduled_generation_is_idempotent(self):
+        House.objects.create(rt=self.rt, number='A-03')
+        FeeType.objects.create(rt=self.rt, name='Bulanan', amount='15000.00')
+        call_command('generate_monthly_fees', period='2026-12-01', verbosity=0)
+        call_command('generate_monthly_fees', period='2026-12-01', verbosity=0)
+        self.assertEqual(FeeInvoice.objects.count(), 1)

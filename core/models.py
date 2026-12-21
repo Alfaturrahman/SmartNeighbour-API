@@ -109,6 +109,59 @@ class Family(models.Model):
         return self.head_name
 
 
+class FeeType(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='fee_types')
+    name = models.CharField(max_length=120)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['rt', 'name'], name='unique_fee_name_per_rt'), models.CheckConstraint(check=models.Q(amount__gt=0), name='fee_amount_positive')]
+
+
+class FeeInvoice(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='fee_invoices')
+    house = models.ForeignKey(House, on_delete=models.PROTECT, related_name='fee_invoices')
+    fee_type = models.ForeignKey(FeeType, on_delete=models.PROTECT, related_name='invoices')
+    period = models.DateField()
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['house', 'fee_type', 'period'], name='unique_house_fee_period'), models.CheckConstraint(check=models.Q(amount__gt=0), name='invoice_amount_positive')]
+        ordering = ['-period', 'house__number']
+
+
+class FeePayment(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='fee_payments')
+    house = models.ForeignKey(House, on_delete=models.PROTECT, related_name='fee_payments')
+    idempotency_key = models.UUIDField()
+    method = models.CharField(max_length=10, choices=[('cash', 'Tunai'), ('transfer', 'Transfer')])
+    status = models.CharField(max_length=10, choices=[('pending', 'Menunggu'), ('confirmed', 'Diterima'), ('rejected', 'Ditolak'), ('reversed', 'Dibatalkan')])
+    note = models.CharField(max_length=255, blank=True)
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='created_fee_payments')
+    verified_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name='verified_fee_payments')
+    created_at = models.DateTimeField(auto_now_add=True)
+    verified_at = models.DateTimeField(null=True, blank=True)
+    reversal_reason = models.CharField(max_length=255, blank=True)
+    reversed_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name='reversed_fee_payments')
+    reversed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['rt', 'idempotency_key'], name='unique_fee_payment_key_per_rt')]
+        ordering = ['-created_at']
+
+
+class FeePaymentAllocation(models.Model):
+    payment = models.ForeignKey(FeePayment, on_delete=models.PROTECT, related_name='allocations')
+    invoice = models.ForeignKey(FeeInvoice, on_delete=models.PROTECT, related_name='allocations')
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['payment', 'invoice'], name='unique_invoice_per_fee_payment'), models.CheckConstraint(check=models.Q(amount__gt=0), name='fee_allocation_positive')]
+
+
 class Resident(models.Model):
     # Model data warga/resident, bisa link ke User atau stand-alone
     STATUS_CHOICES = [

@@ -2,6 +2,7 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from . import views
 from . import plain_views
+from .billing import FeeTypeViewSet, FeeInvoiceViewSet, FeePaymentViewSet
 
 # Router buat auto-generate URL patterns untuk ViewSets (CRUD endpoints)
 router = DefaultRouter()
@@ -10,6 +11,9 @@ router.register(r'rw', views.RWViewSet)
 router.register(r'rt', views.RTViewSet)
 router.register(r'houses', views.HouseViewSet)
 router.register(r'families', views.FamilyViewSet)
+router.register(r'fee-types', FeeTypeViewSet)
+router.register(r'fee-invoices', FeeInvoiceViewSet)
+router.register(r'fee-payments', FeePaymentViewSet)
 router.register(r'residents', views.ResidentViewSet)
 router.register(r'feedbacks', views.FeedbackViewSet)
 router.register(r'announcements', views.AnnouncementViewSet)
