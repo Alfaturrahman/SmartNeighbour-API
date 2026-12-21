@@ -240,3 +240,28 @@ class DashboardEndpointTests(TestCase):
         expense = self.client.post('/api/cash-transactions/', {'account': account.data['id'], 'idempotency_key': str(uuid4()), 'direction': 'out', 'amount': '11.00', 'description': 'Perbaikan', 'transaction_date': '2026-12-01'}, format='json')
         self.assertEqual(self.client.post(f"/api/cash-transactions/{expense.data['id']}/decide/", {'decision': 'approve'}, format='json').status_code, 400)
         self.assertEqual(self.client.get('/api/cash-accounts/').data['results'][0]['balance'], '10.00')
+
+    def test_letter_workflow_is_private_numbered_and_immutable_after_review(self):
+        warga = User.objects.create(email='letter@example.test', role='warga', name='Warga')
+        resident = Resident.objects.create(rt=self.rt, user=warga, name='Nama Awal', email=warga.email, phone='1', address='Blok A', ktp='3201010101010001')
+        self.client.force_authenticate(user=warga)
+        payload = {'kind': 'domicile', 'purpose': 'Keperluan administrasi', 'status': 'approved', 'number': 'PALSU'}
+        first = self.client.post('/api/letter-requests/', payload, format='json')
+        second = self.client.post('/api/letter-requests/', payload, format='json')
+        self.assertEqual((first.status_code, second.status_code), (201, 201))
+        self.assertEqual(first.data['status'], 'pending')
+        self.assertEqual(first.data['number'], '')
+        self.assertEqual(self.client.post(f"/api/letter-requests/{first.data['id']}/decide/", {'decision': 'approve'}, format='json').status_code, 403)
+        self.client.force_authenticate(user=self.user)
+        approved = self.client.post(f"/api/letter-requests/{first.data['id']}/decide/", {'decision': 'approve'}, format='json')
+        approved2 = self.client.post(f"/api/letter-requests/{second.data['id']}/decide/", {'decision': 'approve'}, format='json')
+        self.assertEqual((approved.status_code, approved2.status_code), (200, 200))
+        self.assertNotEqual(approved.data['number'], approved2.data['number'])
+        self.assertEqual(self.client.post(f"/api/letter-requests/{first.data['id']}/decide/", {'decision': 'approve'}, format='json').status_code, 409)
+        resident.name = 'Nama Berubah'
+        resident.save(update_fields=['name'])
+        self.assertEqual(self.client.get(f"/api/letter-requests/{first.data['id']}/").data['applicant_name'], 'Nama Awal')
+        other = User.objects.create(email='other-letter@example.test', role='warga')
+        Resident.objects.create(rt=self.rt, user=other, name='Lain', email=other.email, phone='2', address='Blok B')
+        self.client.force_authenticate(user=other)
+        self.assertEqual(self.client.get(f"/api/letter-requests/{first.data['id']}/").status_code, 404)

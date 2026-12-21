@@ -236,6 +236,39 @@ class Resident(models.Model):
         return self.name
 
 
+class LetterSequence(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='letter_sequences')
+    year = models.PositiveIntegerField()
+    last_number = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['rt', 'year'], name='unique_letter_sequence_per_rt_year')]
+
+
+class LetterRequest(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='letter_requests')
+    resident = models.ForeignKey(Resident, on_delete=models.PROTECT, related_name='letter_requests')
+    requested_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='requested_letters')
+    kind = models.CharField(max_length=20, choices=[('domicile', 'Domisili'), ('business', 'Usaha'), ('skck', 'SKCK'), ('other', 'Lainnya')])
+    purpose = models.TextField(max_length=1000)
+    status = models.CharField(max_length=10, choices=[('pending', 'Menunggu'), ('approved', 'Disetujui'), ('rejected', 'Ditolak')], default='pending')
+    rejection_reason = models.CharField(max_length=255, blank=True)
+    number = models.CharField(max_length=60, blank=True)
+    applicant_name = models.CharField(max_length=200)
+    applicant_nik = models.CharField(max_length=16, blank=True)
+    applicant_address = models.TextField(blank=True)
+    rt_name = models.CharField(max_length=200, blank=True)
+    rt_area = models.CharField(max_length=255, blank=True)
+    signer_name = models.CharField(max_length=200, blank=True)
+    reviewed_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name='reviewed_letters')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        constraints = [models.UniqueConstraint(fields=['rt', 'number'], condition=~models.Q(number=''), name='unique_letter_number_per_rt')]
+
+
 class Feedback(models.Model):
     # Model feedback/keluhan dari warga, bisa dikasih reply sama RT/RW
     user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='feedbacks', db_column='user_id')
