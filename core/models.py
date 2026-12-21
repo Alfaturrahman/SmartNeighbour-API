@@ -6,6 +6,7 @@ class User(models.Model):
     ROLE_CHOICES = [
         ('rw', 'Rukun Warga'),
         ('rt', 'Rukun Tetangga'),
+        ('staff', 'Pengurus RT'),
         ('warga', 'Warga/Resident'),
     ]
     
@@ -92,6 +93,46 @@ class House(models.Model):
 
     def __str__(self):
         return self.number
+
+
+class RTStaff(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='staff')
+    user = models.OneToOneField(User, on_delete=models.PROTECT, related_name='staff_profile')
+    position = models.CharField(max_length=20, choices=[('bendahara', 'Bendahara')])
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class CashAccount(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='cash_accounts')
+    name = models.CharField(max_length=120)
+    kind = models.CharField(max_length=10, choices=[('cash', 'Tunai'), ('bank', 'Bank')])
+    opening_balance = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['rt', 'name'], name='unique_cash_account_per_rt'), models.CheckConstraint(check=models.Q(opening_balance__gte=0), name='cash_opening_nonnegative')]
+
+
+class CashTransaction(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='cash_transactions')
+    account = models.ForeignKey(CashAccount, on_delete=models.PROTECT, related_name='transactions')
+    idempotency_key = models.UUIDField()
+    direction = models.CharField(max_length=3, choices=[('in', 'Pemasukan'), ('out', 'Pengeluaran')])
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    description = models.CharField(max_length=255)
+    transaction_date = models.DateField()
+    status = models.CharField(max_length=10, choices=[('pending', 'Menunggu'), ('posted', 'Dicatat'), ('rejected', 'Ditolak'), ('reversed', 'Dibatalkan')])
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='created_cash_transactions')
+    approved_by = models.ForeignKey(User, on_delete=models.PROTECT, blank=True, null=True, related_name='approved_cash_transactions')
+    approved_at = models.DateTimeField(blank=True, null=True)
+    reversal_reason = models.CharField(max_length=255, blank=True)
+    reversed_by = models.ForeignKey(User, on_delete=models.PROTECT, blank=True, null=True, related_name='reversed_cash_transactions')
+    reversed_at = models.DateTimeField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        constraints = [models.UniqueConstraint(fields=['rt', 'idempotency_key'], name='unique_cash_transaction_key_per_rt'), models.CheckConstraint(check=models.Q(amount__gt=0), name='cash_transaction_positive')]
 
 
 class Family(models.Model):
