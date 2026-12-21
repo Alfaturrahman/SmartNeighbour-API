@@ -269,6 +269,48 @@ class LetterRequest(models.Model):
         constraints = [models.UniqueConstraint(fields=['rt', 'number'], condition=~models.Q(number=''), name='unique_letter_number_per_rt')]
 
 
+class Asset(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='assets')
+    name = models.CharField(max_length=160)
+    quantity = models.PositiveIntegerField(default=1)
+    condition = models.CharField(max_length=10, choices=[('good', 'Baik'), ('repair', 'Perlu perbaikan'), ('damaged', 'Rusak')], default='good')
+    notes = models.TextField(blank=True)
+    active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['name', 'id']
+        constraints = [models.UniqueConstraint(fields=['rt', 'name'], name='unique_asset_name_per_rt'), models.CheckConstraint(check=models.Q(quantity__gte=1), name='asset_quantity_positive')]
+
+
+class AssetLoan(models.Model):
+    idempotency_key = models.UUIDField(unique=True)
+    asset = models.ForeignKey(Asset, on_delete=models.PROTECT, related_name='loans')
+    resident = models.ForeignKey(Resident, on_delete=models.PROTECT, related_name='asset_loans')
+    quantity = models.PositiveIntegerField()
+    borrowed_on = models.DateField()
+    due_on = models.DateField(null=True, blank=True)
+    returned_on = models.DateField(null=True, blank=True)
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='created_asset_loans')
+    returned_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name='returned_asset_loans')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        constraints = [models.CheckConstraint(check=models.Q(quantity__gte=1), name='asset_loan_quantity_positive')]
+
+
+class AssetMaintenance(models.Model):
+    asset = models.ForeignKey(Asset, on_delete=models.PROTECT, related_name='maintenance')
+    description = models.CharField(max_length=255)
+    performed_on = models.DateField()
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='asset_maintenance')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-performed_on', '-id']
+
+
 class Feedback(models.Model):
     # Model feedback/keluhan dari warga, bisa dikasih reply sama RT/RW
     user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='feedbacks', db_column='user_id')

@@ -651,6 +651,12 @@ class ResidentViewSet(viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         return Response({'error': 'Gunakan pendaftaran warga RT.'}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response({'error': 'Warga memiliki riwayat surat atau peminjaman yang harus dipertahankan.'}, status=status.HTTP_409_CONFLICT)
     
     def get_queryset(self):
         # Filter warga sesuai role: RW lihat semua, RT lihat warga di RT-nya, Warga cuma lihat diri sendiri
