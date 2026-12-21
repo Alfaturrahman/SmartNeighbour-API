@@ -136,6 +136,9 @@ class DashboardEndpointTests(TestCase):
         payment = self.client.post('/api/fee-payments/', payload, format='json')
         self.assertEqual(payment.status_code, 201)
         self.assertEqual(payment.data['status'], 'pending')
+        receipt = self.client.get(f"/api/fee-payments/{payment.data['id']}/")
+        self.assertEqual(receipt.status_code, 200)
+        self.assertEqual(receipt.data['allocations'][0]['fee_name'], 'Kebersihan')
         self.assertEqual(self.client.get('/api/fee-invoices/').data['results'][0]['outstanding'], '100000.00')
         replay = self.client.post('/api/fee-payments/', payload, format='json')
         self.assertEqual(replay.status_code, 200)
@@ -150,6 +153,7 @@ class DashboardEndpointTests(TestCase):
         RT.objects.create(name='RT 3', user=other_user, rw=self.rw)
         self.client.force_authenticate(user=other_user)
         self.assertEqual(self.client.get('/api/fee-invoices/').data['count'], 0)
+        self.assertEqual(self.client.get(f"/api/fee-payments/{payment.data['id']}/").status_code, 404)
         self.assertEqual(self.client.post('/api/fee-payments/', {**payload, 'idempotency_key': str(uuid4())}, format='json').status_code, 404)
 
     def test_warga_transfer_is_scoped_and_conflicting_verification_fails(self):

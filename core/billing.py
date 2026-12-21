@@ -83,19 +83,30 @@ class PaymentInput(serializers.Serializer):
 
 
 class AllocationSerializer(serializers.ModelSerializer):
+    fee_name = serializers.CharField(source='invoice.fee_type.name', read_only=True)
+    period = serializers.DateField(source='invoice.period', read_only=True)
+
     class Meta:
         model = FeePaymentAllocation
-        fields = ['invoice', 'amount']
+        fields = ['invoice', 'fee_name', 'period', 'amount']
 
 
 class PaymentSerializer(serializers.ModelSerializer):
     allocations = AllocationSerializer(many=True, read_only=True)
     house_number = serializers.CharField(source='house.number', read_only=True)
+    created_by_name = serializers.SerializerMethodField()
+    verified_by_name = serializers.SerializerMethodField()
 
     class Meta:
         model = FeePayment
-        fields = ['id', 'house', 'house_number', 'idempotency_key', 'method', 'status', 'note', 'created_at', 'verified_at', 'reversal_reason', 'reversed_at', 'allocations']
+        fields = ['id', 'house', 'house_number', 'idempotency_key', 'method', 'status', 'note', 'created_at', 'verified_at', 'created_by_name', 'verified_by_name', 'reversal_reason', 'reversed_at', 'allocations']
         read_only_fields = fields
+
+    def get_created_by_name(self, obj):
+        return obj.created_by.name or obj.created_by.email
+
+    def get_verified_by_name(self, obj):
+        return (obj.verified_by.name or obj.verified_by.email) if obj.verified_by else None
 
 
 class FeeTypeViewSet(viewsets.ModelViewSet):
@@ -158,7 +169,7 @@ class FeePaymentViewSet(viewsets.GenericViewSet):
         rt, house_id = actor_scope(self.request.user)
         if not rt:
             return FeePayment.objects.none()
-        queryset = FeePayment.objects.filter(rt=rt).select_related('house').prefetch_related('allocations')
+        queryset = FeePayment.objects.filter(rt=rt).select_related('house', 'created_by', 'verified_by').prefetch_related('allocations__invoice__fee_type')
         return queryset.filter(house_id=house_id) if self.request.user.role == 'warga' else queryset
 
     def list(self, request):
@@ -167,6 +178,9 @@ class FeePaymentViewSet(viewsets.GenericViewSet):
         if page is not None:
             return self.get_paginated_response(self.get_serializer(page, many=True).data)
         return Response(self.get_serializer(queryset, many=True).data)
+
+    def retrieve(self, request, pk=None):
+        return Response(self.get_serializer(self.get_object()).data)
 
     def create(self, request):
         serializer = PaymentInput(data=request.data)
