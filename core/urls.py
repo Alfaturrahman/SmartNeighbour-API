@@ -7,6 +7,7 @@ from .cash import StaffViewSet, CashAccountViewSet, CashTransactionViewSet
 from .letters import LetterViewSet
 from .inventory import AssetViewSet, LoanViewSet, MaintenanceViewSet
 from .events import EventViewSet
+from .dashboard import dashboard_summary
 
 # Router buat auto-generate URL patterns untuk ViewSets (CRUD endpoints)
 router = DefaultRouter()
@@ -40,6 +41,7 @@ urlpatterns = [
     path('auth/change-password/', views.change_password, name='change-password'),
     path('auth/verify/', views.verify_token, name='verify-token'),
     path('auth/test/', plain_views.verify_token_plain, name='test-plain'),
+    path('dashboard-summary/', dashboard_summary, name='dashboard-summary'),
     path('imports/<str:kind>/', views.import_master_data, name='import-master-data'),
     path('', include(router.urls)),
 ]

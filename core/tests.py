@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 from datetime import timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 from django.test import SimpleTestCase, TestCase
@@ -8,7 +9,7 @@ from django.core.management import call_command
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import Announcement, Feedback, FeeInvoice, FeeType, House, Family, RT, RW, Resident, SecurityPersonnel, SecuritySchedule, User
+from .models import Announcement, CashAccount, CashTransaction, Feedback, FeeInvoice, FeeType, House, Family, RT, RW, Resident, SecurityPersonnel, SecuritySchedule, User
 from .views import get_internal_rw
 
 
@@ -333,3 +334,19 @@ class DashboardEndpointTests(TestCase):
         self.assertEqual(self.client.post(f"/api/community-events/{event.data['id']}/cancel/", {'reason': 'Hujan'}, format='json').status_code, 200)
         self.assertEqual(self.client.patch(f"/api/community-events/{event.data['id']}/", {'title': 'Diubah'}, format='json').status_code, 409)
         self.assertEqual(self.client.get('/api/community-events/').data['results'][0]['cancellation_reason'], 'Hujan')
+
+    def test_dashboard_summary_counts_all_rows_and_excludes_pending_cash(self):
+        for index in range(12):
+            Resident.objects.create(rt=self.rt, name=f'Warga {index}', email=f'p{index}@example.test', phone='1', address='A')
+        account = CashAccount.objects.create(rt=self.rt, name='Kas', kind='cash', opening_balance='100.00')
+        CashTransaction.objects.create(rt=self.rt, account=account, idempotency_key=uuid4(), direction='in', amount='25.00', description='Masuk', transaction_date=timezone.localdate(), status='posted', created_by=self.user)
+        CashTransaction.objects.create(rt=self.rt, account=account, idempotency_key=uuid4(), direction='out', amount='80.00', description='Menunggu', transaction_date=timezone.localdate(), status='pending', created_by=self.user)
+        summary = self.client.get('/api/dashboard-summary/')
+        self.assertEqual(summary.status_code, 200)
+        self.assertEqual(summary.data['residents_total'], 12)
+        self.assertEqual(summary.data['residents_active'], 12)
+        self.assertEqual(Decimal(summary.data['cash_balance']), Decimal('125.00'))
+        self.assertEqual(Decimal(summary.data['month_expense']), Decimal('0.00'))
+        warga = User.objects.create(email='summary@example.test', role='warga')
+        self.client.force_authenticate(user=warga)
+        self.assertEqual(self.client.get('/api/dashboard-summary/').status_code, 403)
