@@ -311,6 +311,24 @@ class AssetMaintenance(models.Model):
         ordering = ['-performed_on', '-id']
 
 
+class CommunityEvent(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='community_events')
+    title = models.CharField(max_length=160)
+    kind = models.CharField(max_length=10, choices=[('work', 'Kerja bakti'), ('meeting', 'Rapat'), ('other', 'Lainnya')])
+    scheduled_at = models.DateTimeField()
+    location = models.CharField(max_length=255)
+    description = models.TextField(blank=True)
+    status = models.CharField(max_length=10, choices=[('scheduled', 'Dijadwalkan'), ('cancelled', 'Dibatalkan')], default='scheduled')
+    cancellation_reason = models.CharField(max_length=255, blank=True)
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='created_community_events')
+    cancelled_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name='cancelled_community_events')
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['scheduled_at', 'id']
+
+
 class Feedback(models.Model):
     # Model feedback/keluhan dari warga, bisa dikasih reply sama RT/RW
     user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='feedbacks', db_column='user_id')

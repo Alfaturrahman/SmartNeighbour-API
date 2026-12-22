@@ -6,6 +6,7 @@ from .billing import FeeTypeViewSet, FeeInvoiceViewSet, FeePaymentViewSet
 from .cash import StaffViewSet, CashAccountViewSet, CashTransactionViewSet
 from .letters import LetterViewSet
 from .inventory import AssetViewSet, LoanViewSet, MaintenanceViewSet
+from .events import EventViewSet
 
 # Router buat auto-generate URL patterns untuk ViewSets (CRUD endpoints)
 router = DefaultRouter()
@@ -24,6 +25,7 @@ router.register(r'letter-requests', LetterViewSet)
 router.register(r'assets', AssetViewSet)
 router.register(r'asset-loans', LoanViewSet)
 router.register(r'asset-maintenance', MaintenanceViewSet)
+router.register(r'community-events', EventViewSet)
 router.register(r'residents', views.ResidentViewSet)
 router.register(r'feedbacks', views.FeedbackViewSet)
 router.register(r'announcements', views.AnnouncementViewSet)

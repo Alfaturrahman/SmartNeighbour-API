@@ -319,3 +319,17 @@ class DashboardEndpointTests(TestCase):
         self.client.force_authenticate(user=other_user)
         self.assertEqual(self.client.get('/api/assets/').data['count'], 0)
         self.assertEqual(self.client.post('/api/asset-maintenance/', {'asset': asset.data['id'], 'description': 'Lain', 'performed_on': today}, format='json').status_code, 404)
+
+    def test_event_visibility_and_cancellation_are_scoped(self):
+        event = self.client.post('/api/community-events/', {'title': 'Kerja bakti', 'kind': 'work', 'scheduled_at': '2026-12-30T08:00:00+07:00', 'location': 'Pos RT', 'status': 'cancelled'}, format='json')
+        self.assertEqual(event.status_code, 201)
+        self.assertEqual(event.data['status'], 'scheduled')
+        warga = User.objects.create(email='event@example.test', role='warga')
+        Resident.objects.create(rt=self.rt, user=warga, name='Warga', email=warga.email, phone='1', address='A')
+        self.client.force_authenticate(user=warga)
+        self.assertEqual(self.client.get('/api/community-events/').data['count'], 1)
+        self.assertEqual(self.client.post(f"/api/community-events/{event.data['id']}/cancel/", {'reason': 'Hujan'}, format='json').status_code, 403)
+        self.client.force_authenticate(user=self.user)
+        self.assertEqual(self.client.post(f"/api/community-events/{event.data['id']}/cancel/", {'reason': 'Hujan'}, format='json').status_code, 200)
+        self.assertEqual(self.client.patch(f"/api/community-events/{event.data['id']}/", {'title': 'Diubah'}, format='json').status_code, 409)
+        self.assertEqual(self.client.get('/api/community-events/').data['results'][0]['cancellation_reason'], 'Hujan')
