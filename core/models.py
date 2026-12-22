@@ -228,9 +228,9 @@ class Resident(models.Model):
     ]
     
     name = models.CharField(max_length=200)
-    address = models.TextField()
-    phone = models.CharField(max_length=20)
-    email = models.EmailField(max_length=255)
+    address = models.TextField(blank=True)
+    phone = models.CharField(max_length=20, blank=True)
+    email = models.EmailField(max_length=255, blank=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='aktif')
     
     # Additional fields for resident information

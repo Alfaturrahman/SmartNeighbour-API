@@ -6,7 +6,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework_simplejwt.tokens import RefreshToken
 from django.utils import timezone
 from django.db import models as db_models
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count
 from django.db.models.deletion import ProtectedError
 from secrets import token_urlsafe
@@ -537,7 +537,10 @@ class RTViewSet(viewsets.ModelViewSet):
         )
         
         if serializer.is_valid():
-            resident = serializer.save()
+            try:
+                resident = serializer.save()
+            except IntegrityError:
+                return Response({'error': 'Email sudah terdaftar.'}, status=status.HTTP_400_BAD_REQUEST)
             generated_password = serializer.context.get('generated_password')
             
             return Response({
@@ -650,7 +653,43 @@ class ResidentViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, ResidentPermission]
 
     def create(self, request, *args, **kwargs):
-        return Response({'error': 'Gunakan pendaftaran warga RT.'}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
+        rt = household_rt(request.user)
+        if not rt:
+            return Response({'error': 'Tidak memiliki izin menambah profil warga.'}, status=403)
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        resident = serializer.save(rt=rt, user=None)
+        return Response(self.get_serializer(resident).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def create_login(self, request, pk=None):
+        rt = household_rt(request.user)
+        if not rt:
+            return Response({'error': 'Tidak memiliki izin membuat akun warga.'}, status=403)
+        try:
+            email = serializers.EmailField(max_length=255).run_validation(request.data.get('email')).strip().lower()
+        except serializers.ValidationError:
+            return Response({'error': 'Masukkan email yang valid.'}, status=400)
+        password = token_urlsafe(18)
+        try:
+            with transaction.atomic():
+                resident = Resident.objects.select_for_update().filter(pk=pk, rt=rt).first()
+                if not resident:
+                    return Response({'error': 'Warga tidak ditemukan.'}, status=404)
+                if resident.user_id:
+                    return Response({'error': 'Warga sudah memiliki akun login.'}, status=409)
+                if User.objects.filter(email__iexact=email).exists():
+                    return Response({'error': 'Email sudah digunakan akun lain.'}, status=400)
+                user = User(email=email, name=resident.name, role='warga', is_active=resident.status == 'aktif')
+                user.set_password(password)
+                user.save()
+                resident.user = user
+                resident.email = email
+                resident.save(update_fields=['user', 'email'])
+                ResidentAccountChange.objects.create(rt=rt, resident=resident, active=user.is_active, reason='Pembuatan akun login', created_by=request.user)
+        except IntegrityError:
+            return Response({'error': 'Email sudah digunakan akun lain.'}, status=400)
+        return Response({'email': email, 'password': password, 'active': user.is_active}, status=201)
 
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop('partial', False)
@@ -861,10 +900,8 @@ class FeedbackViewSet(viewsets.ModelViewSet):
             elif user.role == 'warga':
                 # For warga, find their RT from resident record
                 try:
-                    resident = Resident.objects.filter(email=user.email).first()
-                    if resident:
-                        rt = resident.rt
-                except Exception:
+                    rt = user.resident_profile.rt
+                except Resident.DoesNotExist:
                     pass
         
         # Save with user and rt

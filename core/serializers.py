@@ -131,6 +131,16 @@ class ResidentSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('KK tidak termasuk wilayah RT Anda.')
         return family
 
+    def validate_ktp(self, value):
+        if value and (len(value) != 16 or not value.isascii() or not value.isdigit()):
+            raise serializers.ValidationError('Nomor KTP harus terdiri dari 16 digit.')
+        return value
+
+    def validate_kk(self, value):
+        if value and (len(value) != 16 or not value.isascii() or not value.isdigit()):
+            raise serializers.ValidationError('Nomor KK harus terdiri dari 16 digit.')
+        return value
+
 
 class FeedbackSerializer(serializers.ModelSerializer):
     # Serializer Feedback, validasi rating 1-5, include data user dan RT
@@ -252,12 +262,29 @@ class ResidentCreateSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=['aktif', 'tidak aktif'], default='aktif')
     ktp = serializers.CharField(max_length=16, required=False, allow_blank=True)
     kk = serializers.CharField(max_length=16, required=False, allow_blank=True)
-    jumlah_keluarga = serializers.IntegerField(required=False, default=1)
+    jumlah_keluarga = serializers.IntegerField(required=False, default=1, min_value=1)
     kepala_keluarga = serializers.CharField(max_length=200, required=False, allow_blank=True)
+    family = serializers.PrimaryKeyRelatedField(queryset=Family.objects.all(), required=False, allow_null=True)
+
+    def validate_family(self, value):
+        if value and value.rt_id != self.context['rt'].id:
+            raise serializers.ValidationError('KK tidak termasuk wilayah RT Anda.')
+        return value
     
     def validate_email(self, value):
-        if User.objects.filter(email=value).exists():
+        value = value.strip().lower()
+        if User.objects.filter(email__iexact=value).exists():
             raise serializers.ValidationError('Email sudah terdaftar')
+        return value
+
+    def validate_ktp(self, value):
+        if value and (len(value) != 16 or not value.isascii() or not value.isdigit()):
+            raise serializers.ValidationError('Nomor KTP harus terdiri dari 16 digit.')
+        return value
+
+    def validate_kk(self, value):
+        if value and (len(value) != 16 or not value.isascii() or not value.isdigit()):
+            raise serializers.ValidationError('Nomor KK harus terdiri dari 16 digit.')
         return value
     
     @transaction.atomic
@@ -290,7 +317,8 @@ class ResidentCreateSerializer(serializers.Serializer):
             ktp=validated_data.get('ktp', ''),
             kk=validated_data.get('kk', ''),
             jumlah_keluarga=validated_data.get('jumlah_keluarga', 1),
-            kepala_keluarga=validated_data.get('kepala_keluarga', '')
+            kepala_keluarga=validated_data.get('kepala_keluarga', ''),
+            family=validated_data.get('family'),
         )
         resident.save()
         
