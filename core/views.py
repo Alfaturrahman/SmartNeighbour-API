@@ -12,7 +12,8 @@ from django.db.models.deletion import ProtectedError
 from secrets import token_urlsafe
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
-from .models import User, RW, RT, House, Family, Resident, ResidentAccountChange, Feedback, Announcement, SecuritySchedule, SecurityPersonnel
+from django.contrib.auth.hashers import make_password, check_password
+from .models import User, RW, RT, House, Family, Resident, ResidentAccountChange, ResidentRegistrationRequest, Feedback, Announcement, SecuritySchedule, SecurityPersonnel
 from .serializers import (
     UserSerializer, RWSerializer, RTSerializer, LoginSerializer, ResidentSerializer,
     HouseSerializer, FamilySerializer, FeedbackSerializer, FeedbackReplySerializer,
@@ -83,6 +84,60 @@ def import_master_data(request, kind):
                 serializer.save(rw=rt.rw)
             result['created'] += 1
     return Response(result)
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def register_resident(request, rt_id):
+    fields = ('name', 'email', 'phone', 'address', 'ktp', 'kk', 'password')
+    data = {field: str(request.data.get(field, '')).strip() for field in fields}
+    data['email'] = data['email'].lower()
+    if not all(data[field] for field in ('name', 'email', 'phone', 'address', 'ktp', 'password')):
+        return Response({'error': 'Nama, email, telepon, alamat, NIK, dan sandi wajib diisi.'}, status=400)
+    if len(data['ktp']) != 16 or not data['ktp'].isascii() or not data['ktp'].isdigit() or (data['kk'] and (len(data['kk']) != 16 or not data['kk'].isdigit())):
+        return Response({'error': 'NIK dan nomor KK harus 16 digit.'}, status=400)
+    try:
+        validate_password(data['password'])
+    except DjangoValidationError as error:
+        return Response({'error': ' '.join(error.messages)}, status=400)
+    rt = RT.objects.filter(pk=rt_id).first()
+    if not rt:
+        return Response({'error': 'Link pendaftaran tidak valid.'}, status=404)
+    if User.objects.filter(email__iexact=data['email']).exists() or Resident.objects.filter(rt=rt, email__iexact=data['email']).exists() or ResidentRegistrationRequest.objects.filter(rt=rt, email__iexact=data['email']).exists():
+        return Response({'error': 'Email ini sudah terdaftar atau sedang menunggu verifikasi.'}, status=400)
+    ResidentRegistrationRequest.objects.create(rt=rt, **{**data, 'password': make_password(data['password'])})
+    return Response({'message': 'Pendaftaran diterima. Tunggu verifikasi pengurus RT.'}, status=201)
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def registration_rt(request, rt_id):
+    rt = RT.objects.filter(pk=rt_id).values('id', 'name', 'area').first()
+    return Response(rt or {'error': 'Link pendaftaran tidak valid.'}, status=200 if rt else 404)
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def registration_requests(request):
+    rt = household_rt(request.user)
+    if not rt:
+        return Response({'error': 'Tidak memiliki izin.'}, status=403)
+    if request.method == 'GET':
+        rows = ResidentRegistrationRequest.objects.filter(rt=rt).values('id', 'name', 'email', 'phone', 'address', 'ktp', 'kk', 'status', 'created_at', 'rejection_reason')
+        return Response(list(rows))
+    decision = request.data.get('decision')
+    if decision not in ('approve', 'reject'):
+        return Response({'error': 'Permintaan tidak ditemukan atau sudah diproses.'}, status=404)
+    with transaction.atomic():
+        item = ResidentRegistrationRequest.objects.select_for_update().filter(pk=request.data.get('id'), rt=rt, status='pending').first()
+        if not item:
+            return Response({'error': 'Permintaan tidak ditemukan atau sudah diproses.'}, status=404)
+        if decision == 'approve':
+            if User.objects.filter(email__iexact=item.email).exists(): return Response({'error': 'Email sudah digunakan.'}, status=409)
+            user = User(email=item.email, name=item.name, role='warga', is_active=True, password=item.password); user.save()
+            Resident.objects.create(rt=rt, user=user, name=item.name, email=item.email, phone=item.phone, address=item.address, ktp=item.ktp, kk=item.kk, status='aktif')
+        item.status = 'approved' if decision == 'approve' else 'rejected'; item.reviewed_by = request.user; item.reviewed_at = timezone.now(); item.rejection_reason = str(request.data.get('reason', '')).strip() if decision == 'reject' else ''; item.save()
+    return Response({'message': 'Pendaftaran disetujui.' if decision == 'approve' else 'Pendaftaran ditolak.'})
+
 
 @api_view(['POST'])
 @permission_classes([AllowAny])

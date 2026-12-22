@@ -291,6 +291,26 @@ class ResidentAccountChange(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 
+class ResidentRegistrationRequest(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='registration_requests')
+    name = models.CharField(max_length=200)
+    email = models.EmailField(max_length=255)
+    phone = models.CharField(max_length=20)
+    address = models.TextField()
+    ktp = models.CharField(max_length=16)
+    kk = models.CharField(max_length=16, blank=True)
+    password = models.CharField(max_length=255)
+    status = models.CharField(max_length=10, choices=[('pending', 'Menunggu'), ('approved', 'Disetujui'), ('rejected', 'Ditolak')], default='pending')
+    reviewed_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name='reviewed_registration_requests')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    rejection_reason = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['rt', 'email'], name='unique_registration_email_per_rt')]
+        ordering = ['-created_at', '-id']
+
+
 class LetterRequest(models.Model):
     rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='letter_requests')
     resident = models.ForeignKey(Resident, on_delete=models.PROTECT, related_name='letter_requests')

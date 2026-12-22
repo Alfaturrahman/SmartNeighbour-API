@@ -37,6 +37,9 @@ router.register(r'security-schedules', views.SecurityScheduleViewSet)
 router.register(r'security-personnel', views.SecurityPersonnelViewSet)
 
 urlpatterns = [
+    path('public/rt/<int:rt_id>/', views.registration_rt, name='registration-rt'),
+    path('public/rt/<int:rt_id>/register/', views.register_resident, name='register-resident'),
+    path('registration-requests/', views.registration_requests, name='registration-requests'),
     # Auth endpoints: login, refresh token, get current user, verify token
     path('auth/login/', views.login_view, name='login'),
     path('auth/refresh/', views.refresh_token_view, name='refresh-token'),
