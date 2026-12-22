@@ -118,10 +118,11 @@ class ResidentSerializer(serializers.ModelSerializer):
     # Serializer Resident, include data user dan RT untuk display
     user_email = serializers.EmailField(source='user.email', read_only=True, required=False)
     rt_name = serializers.CharField(source='rt.name', read_only=True)
+    login_active = serializers.BooleanField(source='user.is_active', read_only=True, allow_null=True)
     
     class Meta:
         model = Resident
-        fields = ['id', 'name', 'address', 'phone', 'email', 'status', 'ktp', 'kk', 'jumlah_keluarga', 'kepala_keluarga', 'user', 'user_email', 'rt', 'rt_name', 'family', 'created_at', 'updated_at']
+        fields = ['id', 'name', 'address', 'phone', 'email', 'status', 'ktp', 'kk', 'jumlah_keluarga', 'kepala_keluarga', 'user', 'user_email', 'login_active', 'rt', 'rt_name', 'family', 'created_at', 'updated_at']
         read_only_fields = ['user', 'rt', 'created_at', 'updated_at']
 
     def validate_family(self, family):
@@ -269,7 +270,7 @@ class ResidentCreateSerializer(serializers.Serializer):
             email=validated_data['email'],
             name=validated_data['name'],
             role='warga',
-            is_active=True
+            is_active=validated_data.get('status', 'aktif') == 'aktif'
         )
         user.set_password(generated_password)
         user.save()

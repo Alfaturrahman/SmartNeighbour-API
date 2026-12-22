@@ -12,7 +12,7 @@ from django.db.models.deletion import ProtectedError
 from secrets import token_urlsafe
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
-from .models import User, RW, RT, House, Family, Resident, Feedback, Announcement, SecuritySchedule, SecurityPersonnel
+from .models import User, RW, RT, House, Family, Resident, ResidentAccountChange, Feedback, Announcement, SecuritySchedule, SecurityPersonnel
 from .serializers import (
     UserSerializer, RWSerializer, RTSerializer, LoginSerializer, ResidentSerializer,
     HouseSerializer, FamilySerializer, FeedbackSerializer, FeedbackReplySerializer,
@@ -652,11 +652,46 @@ class ResidentViewSet(viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         return Response({'error': 'Gunakan pendaftaran warga RT.'}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
 
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop('partial', False)
+        with transaction.atomic():
+            visible = self.get_object()
+            resident = Resident.objects.select_for_update().get(pk=visible.pk)
+            serializer = self.get_serializer(resident, data=request.data, partial=partial)
+            serializer.is_valid(raise_exception=True)
+            self.perform_update(serializer)
+        return Response(serializer.data)
+
     def destroy(self, request, *args, **kwargs):
         try:
             return super().destroy(request, *args, **kwargs)
         except ProtectedError:
-            return Response({'error': 'Warga memiliki riwayat surat atau peminjaman yang harus dipertahankan.'}, status=status.HTTP_409_CONFLICT)
+            return Response({'error': 'Warga memiliki riwayat yang harus dipertahankan.'}, status=status.HTTP_409_CONFLICT)
+
+    @action(detail=True, methods=['post'])
+    def login_status(self, request, pk=None):
+        if request.user.role != 'rt' or not household_rt(request.user):
+            return Response({'error': 'Hanya ketua RT yang dapat mengubah status login warga.'}, status=403)
+        active, reason = request.data.get('active'), request.data.get('reason')
+        if not isinstance(active, bool) or not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 255:
+            return Response({'error': 'Status dan alasan wajib diisi, maksimal 255 karakter.'}, status=400)
+        with transaction.atomic():
+            resident = Resident.objects.select_for_update().filter(pk=pk, rt=household_rt(request.user)).first()
+            if not resident:
+                return Response({'error': 'Warga tidak ditemukan.'}, status=404)
+            if not resident.user_id:
+                return Response({'error': 'Warga belum memiliki akun login.'}, status=400)
+            if active and resident.status != 'aktif':
+                return Response({'error': 'Status warga harus aktif sebelum login diaktifkan.'}, status=400)
+            user = User.objects.select_for_update().get(pk=resident.user_id)
+            if user.role != 'warga':
+                return Response({'error': 'Akun yang terhubung bukan akun warga.'}, status=400)
+            if user.is_active != active:
+                user.is_active = active
+                user.auth_version += 1
+                user.save(update_fields=['is_active', 'auth_version'])
+                ResidentAccountChange.objects.create(rt=resident.rt, resident=resident, active=active, reason=reason.strip(), created_by=request.user)
+        return Response({'active': user.is_active})
     
     def get_queryset(self):
         # Filter warga sesuai role: RW lihat semua, RT lihat warga di RT-nya, Warga cuma lihat diri sendiri
@@ -703,6 +738,9 @@ class ResidentViewSet(viewsets.ModelViewSet):
         # Cek hak akses sebelum update: pastiin RT/RW cuma edit warga di wilayahnya
         user = self.request.user
         resident = serializer.instance
+        new_status = serializer.validated_data.get('status', resident.status)
+        if new_status != resident.status:
+            raise serializers.ValidationError('Gunakan menu mutasi untuk mengubah status warga.')
         
         # RT can only update residents in their own RT
         if user.role == 'rt':

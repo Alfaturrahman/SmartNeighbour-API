@@ -261,6 +261,36 @@ class LetterSequence(models.Model):
         constraints = [models.UniqueConstraint(fields=['rt', 'year'], name='unique_letter_sequence_per_rt_year')]
 
 
+class ResidentMovement(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='resident_movements')
+    resident = models.ForeignKey(Resident, on_delete=models.PROTECT, related_name='movements')
+    idempotency_key = models.UUIDField(unique=True)
+    kind = models.CharField(max_length=10, choices=[('in', 'Masuk'), ('out', 'Keluar'), ('birth', 'Kelahiran'), ('death', 'Kematian')])
+    effective_on = models.DateField()
+    notes = models.CharField(max_length=255, blank=True)
+    status_before = models.CharField(max_length=20)
+    status_after = models.CharField(max_length=20)
+    account_was_active = models.BooleanField(null=True, blank=True)
+    account_version_after = models.PositiveIntegerField(null=True, blank=True)
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='created_resident_movements')
+    created_at = models.DateTimeField(auto_now_add=True)
+    reversed_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name='reversed_resident_movements')
+    reversed_at = models.DateTimeField(null=True, blank=True)
+    reversal_reason = models.CharField(max_length=255, blank=True)
+
+    class Meta:
+        ordering = ['-effective_on', '-created_at', '-id']
+
+
+class ResidentAccountChange(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='resident_account_changes')
+    resident = models.ForeignKey(Resident, on_delete=models.PROTECT, related_name='account_changes')
+    active = models.BooleanField()
+    reason = models.CharField(max_length=255)
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='resident_account_changes')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class LetterRequest(models.Model):
     rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='letter_requests')
     resident = models.ForeignKey(Resident, on_delete=models.PROTECT, related_name='letter_requests')

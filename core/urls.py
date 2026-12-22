@@ -9,6 +9,7 @@ from .inventory import AssetViewSet, LoanViewSet, MaintenanceViewSet
 from .events import EventViewSet
 from .dashboard import dashboard_summary
 from .attachments import attachments, attachment_download
+from .movements import MovementViewSet
 
 # Router buat auto-generate URL patterns untuk ViewSets (CRUD endpoints)
 router = DefaultRouter()
@@ -28,6 +29,7 @@ router.register(r'assets', AssetViewSet)
 router.register(r'asset-loans', LoanViewSet)
 router.register(r'asset-maintenance', MaintenanceViewSet)
 router.register(r'community-events', EventViewSet)
+router.register(r'resident-movements', MovementViewSet)
 router.register(r'residents', views.ResidentViewSet)
 router.register(r'feedbacks', views.FeedbackViewSet)
 router.register(r'announcements', views.AnnouncementViewSet)
