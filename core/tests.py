@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from django.test import SimpleTestCase, TestCase
 from django.core.management import call_command
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -350,3 +351,47 @@ class DashboardEndpointTests(TestCase):
         warga = User.objects.create(email='summary@example.test', role='warga')
         self.client.force_authenticate(user=warga)
         self.assertEqual(self.client.get('/api/dashboard-summary/').status_code, 403)
+
+    def test_transaction_attachments_are_bounded_scoped_and_downloaded_safely(self):
+        house = House.objects.create(rt=self.rt, number='L-01')
+        family = Family.objects.create(rt=self.rt, house=house, number='3201010101010021', head_name='Pemohon')
+        warga = User.objects.create(email='proof@example.test', role='warga')
+        Resident.objects.create(rt=self.rt, user=warga, family=family, name='Pemohon', email=warga.email, phone='1', address='A')
+        fee = self.client.post('/api/fee-types/', {'name': 'Bukti', 'amount': '100.00'}, format='json')
+        self.client.post(f"/api/fee-types/{fee.data['id']}/generate/", {'period': '2026-12-01'}, format='json')
+        invoice = self.client.get('/api/fee-invoices/').data['results'][0]
+        self.client.force_authenticate(user=warga)
+        payment = self.client.post('/api/fee-payments/', {'idempotency_key': str(uuid4()), 'house': house.id, 'method': 'transfer', 'allocations': [{'invoice': invoice['id'], 'amount': '10.00'}]}, format='json')
+        url = f"/api/attachments/fee/{payment.data['id']}/"
+        invalid = self.client.post(url, {'file': SimpleUploadedFile('palsu.pdf', b'not a pdf')}, format='multipart')
+        self.assertEqual(invalid.status_code, 400)
+        oversized = self.client.post(url, {'file': SimpleUploadedFile('besar.pdf', b'%PDF-' + b'x' * (1024 * 1024))}, format='multipart')
+        self.assertEqual(oversized.status_code, 400)
+        proof = b'%PDF-1.4\ncontoh'
+        uploaded = self.client.post(url, {'file': SimpleUploadedFile('bukti.pdf', proof)}, format='multipart')
+        self.assertEqual(uploaded.status_code, 201)
+        response = self.client.get(f"{url}{uploaded.data['id']}/")
+        self.assertEqual(response.content, proof)
+        self.assertIn('attachment', response['Content-Disposition'])
+        self.assertEqual(response['Cache-Control'], 'private, no-store')
+        for index in (2, 3):
+            self.assertEqual(self.client.post(url, {'file': SimpleUploadedFile(f'bukti{index}.pdf', proof)}, format='multipart').status_code, 201)
+        self.assertEqual(self.client.post(url, {'file': SimpleUploadedFile('bukti4.pdf', proof)}, format='multipart').status_code, 400)
+        other = User.objects.create(email='proof-other@example.test', role='warga')
+        Resident.objects.create(rt=self.rt, user=other, family=family, name='Lain', email=other.email, phone='2', address='A')
+        self.client.force_authenticate(user=other)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.client.force_authenticate(user=self.user)
+        self.assertEqual(self.client.post(f"/api/fee-payments/{payment.data['id']}/verify/", {'decision': 'confirm'}, format='json').status_code, 200)
+        self.assertEqual(self.client.post(url, {'file': SimpleUploadedFile('bukti.pdf', proof)}, format='multipart').status_code, 409)
+
+    def test_cash_attachment_is_restricted_to_rt_finance_staff(self):
+        account = self.client.post('/api/cash-accounts/', {'name': 'Lampiran kas', 'kind': 'cash', 'opening_balance': '0.00'}, format='json')
+        entry = self.client.post('/api/cash-transactions/', {'account': account.data['id'], 'idempotency_key': str(uuid4()), 'direction': 'in', 'amount': '10.00', 'description': 'Pemasukan', 'transaction_date': '2026-12-01'}, format='json')
+        url = f"/api/attachments/cash/{entry.data['id']}/"
+        uploaded = self.client.post(url, {'file': SimpleUploadedFile('bukti.png', b'\x89PNG\r\n\x1a\ncontoh')}, format='multipart')
+        self.assertEqual(uploaded.status_code, 201)
+        other = User.objects.create(email='other-cash@example.test', role='rt')
+        RT.objects.create(name='RT lain', user=other, rw=self.rw)
+        self.client.force_authenticate(user=other)
+        self.assertEqual(self.client.get(url).status_code, 404)

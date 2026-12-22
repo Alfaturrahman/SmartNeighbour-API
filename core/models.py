@@ -204,6 +204,22 @@ class FeePaymentAllocation(models.Model):
         constraints = [models.UniqueConstraint(fields=['payment', 'invoice'], name='unique_invoice_per_fee_payment'), models.CheckConstraint(check=models.Q(amount__gt=0), name='fee_allocation_positive')]
 
 
+class TransactionAttachment(models.Model):
+    rt = models.ForeignKey(RT, on_delete=models.PROTECT, related_name='transaction_attachments')
+    fee_payment = models.ForeignKey(FeePayment, on_delete=models.PROTECT, null=True, blank=True, related_name='attachments')
+    cash_transaction = models.ForeignKey(CashTransaction, on_delete=models.PROTECT, null=True, blank=True, related_name='attachments')
+    filename = models.CharField(max_length=150)
+    content_type = models.CharField(max_length=40)
+    size = models.PositiveIntegerField()
+    data = models.BinaryField(editable=False)
+    uploaded_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='transaction_attachments')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'id']
+        constraints = [models.CheckConstraint(check=(models.Q(fee_payment__isnull=False, cash_transaction__isnull=True) | models.Q(fee_payment__isnull=True, cash_transaction__isnull=False)), name='attachment_one_transaction')]
+
+
 class Resident(models.Model):
     # Model data warga/resident, bisa link ke User atau stand-alone
     STATUS_CHOICES = [

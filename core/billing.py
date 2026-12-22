@@ -98,10 +98,11 @@ class PaymentSerializer(serializers.ModelSerializer):
     house_number = serializers.CharField(source='house.number', read_only=True)
     created_by_name = serializers.SerializerMethodField()
     verified_by_name = serializers.SerializerMethodField()
+    created_by_self = serializers.SerializerMethodField()
 
     class Meta:
         model = FeePayment
-        fields = ['id', 'house', 'house_number', 'idempotency_key', 'method', 'status', 'note', 'created_at', 'verified_at', 'created_by_name', 'verified_by_name', 'reversal_reason', 'reversed_at', 'allocations']
+        fields = ['id', 'house', 'house_number', 'idempotency_key', 'method', 'status', 'note', 'created_at', 'verified_at', 'created_by_name', 'verified_by_name', 'created_by_self', 'reversal_reason', 'reversed_at', 'allocations']
         read_only_fields = fields
 
     def get_created_by_name(self, obj):
@@ -109,6 +110,10 @@ class PaymentSerializer(serializers.ModelSerializer):
 
     def get_verified_by_name(self, obj):
         return (obj.verified_by.name or obj.verified_by.email) if obj.verified_by else None
+
+    def get_created_by_self(self, obj):
+        request = self.context.get('request')
+        return bool(request and obj.created_by_id == request.user.id)
 
 
 class FeeTypeViewSet(viewsets.ModelViewSet):
