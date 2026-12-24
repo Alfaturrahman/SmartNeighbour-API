@@ -5,6 +5,10 @@ from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.exceptions import PermissionDenied
 from rest_framework_simplejwt.tokens import RefreshToken
 from django.utils import timezone
+from django.utils.dateparse import parse_date
+from django.http import FileResponse
+import base64
+import binascii
 from django.db import models as db_models
 from django.db import IntegrityError, transaction
 from django.db.models import Count
@@ -88,13 +92,33 @@ def import_master_data(request, kind):
 @api_view(['POST'])
 @permission_classes([AllowAny])
 def register_resident(request, rt_id):
-    fields = ('name', 'email', 'phone', 'address', 'ktp', 'kk', 'password')
+    fields = ('name', 'email', 'phone', 'ktp', 'kk', 'birth_place', 'birth_date', 'occupation', 'marital_status', 'religion', 'gender', 'house_status', 'block_number', 'password')
     data = {field: str(request.data.get(field, '')).strip() for field in fields}
     data['email'] = data['email'].lower()
-    if not all(data[field] for field in ('name', 'email', 'phone', 'address', 'ktp', 'password')):
-        return Response({'error': 'Nama, email, telepon, alamat, NIK, dan sandi wajib diisi.'}, status=400)
-    if len(data['ktp']) != 16 or not data['ktp'].isascii() or not data['ktp'].isdigit() or (data['kk'] and (len(data['kk']) != 16 or not data['kk'].isdigit())):
+    if not all(data.values()):
+        return Response({'error': 'Semua data pendaftaran wajib diisi.'}, status=400)
+    if len(data['ktp']) != 16 or not data['ktp'].isascii() or not data['ktp'].isdigit() or len(data['kk']) != 16 or not data['kk'].isdigit():
         return Response({'error': 'NIK dan nomor KK harus 16 digit.'}, status=400)
+    birth_date = parse_date(data['birth_date'])
+    if not birth_date or birth_date > timezone.localdate():
+        return Response({'error': 'Tanggal lahir tidak valid.'}, status=400)
+    if data['marital_status'] not in {'suami', 'istri', 'janda', 'duda', 'anak'} or data['religion'] not in {'islam', 'kristen', 'katolik', 'hindu', 'buddha', 'konghucu', 'other'} or data['gender'] not in {'male', 'female'} or data['house_status'] not in {'owner', 'contract', 'boarding', 'other'}:
+        return Response({'error': 'Pilihan data pendaftaran tidak valid.'}, status=400)
+    documents = {}
+    for field, label in (('kk_photo', 'foto KK'), ('ktp_photo', 'foto KTP')):
+        encoded = str(request.data.get(field, ''))
+        try:
+            header, payload = encoded.split(',', 1)
+            content_type = header.removeprefix('data:').removesuffix(';base64')
+            if content_type not in {'image/jpeg', 'image/png', 'image/webp'}:
+                raise ValueError
+            binary = base64.b64decode(payload, validate=True)
+            if not binary or len(binary) > 2 * 1024 * 1024:
+                raise ValueError
+        except (ValueError, binascii.Error):
+            return Response({'error': f'{label} wajib berupa gambar JPG, PNG, atau WEBP maksimal 2 MB.'}, status=400)
+        documents[field] = binary
+        documents[f'{field}_type'] = content_type
     try:
         validate_password(data['password'])
     except DjangoValidationError as error:
@@ -104,7 +128,8 @@ def register_resident(request, rt_id):
         return Response({'error': 'Link pendaftaran tidak valid.'}, status=404)
     if User.objects.filter(email__iexact=data['email']).exists() or Resident.objects.filter(rt=rt, email__iexact=data['email']).exists() or ResidentRegistrationRequest.objects.filter(rt=rt, email__iexact=data['email']).exists():
         return Response({'error': 'Email ini sudah terdaftar atau sedang menunggu verifikasi.'}, status=400)
-    ResidentRegistrationRequest.objects.create(rt=rt, **{**data, 'password': make_password(data['password'])})
+    address = f'Perumahan Villa Muka Kuning RT 08, Blok {data["block_number"]}'
+    ResidentRegistrationRequest.objects.create(rt=rt, **{**data, 'birth_date': birth_date, 'address': address, 'password': make_password(data['password'])}, **documents)
     return Response({'message': 'Pendaftaran diterima. Tunggu verifikasi pengurus RT.'}, status=201)
 
 
@@ -122,7 +147,7 @@ def registration_requests(request):
     if not rt:
         return Response({'error': 'Tidak memiliki izin.'}, status=403)
     if request.method == 'GET':
-        rows = ResidentRegistrationRequest.objects.filter(rt=rt).values('id', 'name', 'email', 'phone', 'address', 'ktp', 'kk', 'status', 'created_at', 'rejection_reason')
+        rows = ResidentRegistrationRequest.objects.filter(rt=rt).values('id', 'name', 'email', 'phone', 'address', 'ktp', 'kk', 'birth_place', 'birth_date', 'occupation', 'marital_status', 'religion', 'gender', 'house_status', 'block_number', 'status', 'created_at', 'rejection_reason')
         return Response(list(rows))
     decision = request.data.get('decision')
     if decision not in ('approve', 'reject'):
@@ -134,7 +159,7 @@ def registration_requests(request):
         if decision == 'approve':
             if User.objects.filter(email__iexact=item.email).exists(): return Response({'error': 'Email sudah digunakan.'}, status=409)
             user = User(email=item.email, name=item.name, role='warga', is_active=True, password=item.password); user.save()
-            Resident.objects.create(rt=rt, user=user, name=item.name, email=item.email, phone=item.phone, address=item.address, ktp=item.ktp, kk=item.kk, status='aktif')
+            Resident.objects.create(rt=rt, user=user, name=item.name, email=item.email, phone=item.phone, address=item.address, ktp=item.ktp, kk=item.kk, status='aktif', birth_place=item.birth_place, birth_date=item.birth_date, occupation=item.occupation, marital_status=item.marital_status, religion=item.religion, gender=item.gender, house_status=item.house_status, block_number=item.block_number, kk_photo=item.kk_photo, kk_photo_type=item.kk_photo_type, ktp_photo=item.ktp_photo, ktp_photo_type=item.ktp_photo_type)
         item.status = 'approved' if decision == 'approve' else 'rejected'; item.reviewed_by = request.user; item.reviewed_at = timezone.now(); item.rejection_reason = str(request.data.get('reason', '')).strip() if decision == 'reject' else ''; item.save()
     return Response({'message': 'Pendaftaran disetujui.' if decision == 'approve' else 'Pendaftaran ditolak.'})
 

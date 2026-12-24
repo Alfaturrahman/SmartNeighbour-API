@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 from datetime import timedelta
+import base64
 from decimal import Decimal
 from uuid import uuid4
 
@@ -10,7 +11,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import Announcement, CashAccount, CashTransaction, Feedback, FeeInvoice, FeeType, House, Family, RT, RW, Resident, SecurityPersonnel, SecuritySchedule, User
+from .models import Announcement, CashAccount, CashTransaction, Feedback, FeeInvoice, FeeType, House, Family, RT, RW, Resident, ResidentRegistrationRequest, SecurityPersonnel, SecuritySchedule, User
 from .views import get_internal_rw
 
 
@@ -23,6 +24,22 @@ class RTOnlyModeTests(SimpleTestCase):
         )
 
         self.assertIs(get_internal_rw(user), internal_rw)
+
+
+class PublicRegistrationTests(TestCase):
+    def test_registration_stores_required_profile_and_documents(self):
+        rw_user = User.objects.create(email='rw-registration@example.test', role='rw')
+        rw = RW.objects.create(name='Wilayah', user=rw_user)
+        chair = User.objects.create(email='rt-registration@example.test', role='rt')
+        rt = RT.objects.create(name='RT 08', user=chair, rw=rw)
+        photo = 'data:image/png;base64,' + base64.b64encode(b'photo').decode()
+        response = APIClient().post(f'/api/public/rt/{rt.id}/register/', {
+            'name': 'Dina', 'email': 'dina-registration@example.test', 'phone': '0812', 'birth_place': 'Batam', 'birth_date': '2000-01-01', 'occupation': 'Karyawan', 'marital_status': 'istri', 'religion': 'islam', 'gender': 'female', 'block_number': 'A-08', 'kk': '3201010101010001', 'ktp': '3201010101010002', 'house_status': 'owner', 'password': 'Testpass123!', 'kk_photo': photo, 'ktp_photo': photo,
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        request = ResidentRegistrationRequest.objects.get(email='dina-registration@example.test')
+        self.assertEqual(request.address, 'Perumahan Villa Muka Kuning RT 08, Blok A-08')
+        self.assertEqual(request.kk_photo, b'photo')
 
 
 class DashboardEndpointTests(TestCase):
